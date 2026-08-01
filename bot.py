@@ -1,284 +1,235 @@
+"""
+🎬 بوت تحميل الفيديوهات — Video Downloader Bot
+أرسل أي رابط فيديو وسيتم تحميله وإرساله لك
+يدعم: YouTube, Twitter/X, Instagram, TikTok, Facebook, Reddit وأكثر
+"""
+
 import os
-import re
-import json
-import logging
-import asyncio
+import sys
 from pathlib import Path
-from datetime import datetime
-from threading import Thread
 
-from flask import Flask
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, BotCommand
 from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    CallbackQueryHandler,
-    filters,
-    ContextTypes,
+    Application, MessageHandler, CommandHandler,
+    filters, ContextTypes
 )
-from telegram.constants import ParseMode
+import yt_dlp
 
-# ─── Logging ───
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger(__name__)
+# ═══════════════════════════════════════════════════════════
+# إعدادات
+# ═══════════════════════════════════════════════════════════
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+MAX_FILE_SIZE = 45 * 1024 * 1024  # 45MB (Telegram limit ~50MB)
 
-# ─── Config ───
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-ADMIN_IDS = json.loads(os.environ.get("ADMIN_IDS", "[]"))
-STATS_FILE = Path("/tmp/bot_stats.json")
-DOWNLOAD_DIR = Path("/tmp/downloads")
-DOWNLOAD_DIR.mkdir(exist_ok=True)
-MAX_FILE_SIZE_MB = 50
+# ═══════════════════════════════════════════════════════════
+# yt-dlp إعدادات
+# ═══════════════════════════════════════════════════════════
+YDL_VIDEO_OPTS = {
+    'format': f'best[filesize<{MAX_FILE_SIZE}]/bestvideo[filesize<{MAX_FILE_SIZE}]+bestaudio/best',
+    'outtmpl': '/tmp/video_%(id)s.%(ext)s',
+    'quiet': True,
+    'no_warnings': True,
+    'max_filesize': MAX_FILE_SIZE,
+    'merge_output_format': 'mp4',
+    'postprocessors': [{'key': 'FFmpegMerge', 'preferedformat': 'mp4'}],
+}
 
-# ─── Flask (health check for Render) ───
-flask_app = Flask("")
+YDL_AUDIO_OPTS = {
+    'format': 'bestaudio/best',
+    'outtmpl': '/tmp/audio_%(id)s.%(ext)s',
+    'quiet': True,
+    'no_warnings': True,
+    'postprocessors': [{
+        'key': 'FFmpegExtractAudio',
+        'preferredcodec': 'mp3',
+        'preferredquality': '192',
+    }],
+}
 
-@flask_app.route("/")
-def health():
-    return "OK", 200
-
-
-# ─── Stats ───
-def load_stats() -> dict:
-    if STATS_FILE.exists():
-        try:
-            return json.loads(STATS_FILE.read_text())
-        except (json.JSONDecodeError, IOError):
-            pass
-    return {"total_downloads": 0, "users": {}, "started_at": datetime.utcnow().isoformat()}
-
-
-def save_stats(stats: dict):
-    STATS_FILE.write_text(json.dumps(stats, ensure_ascii=False, indent=2))
-
-
-def record_usage(user_id: int, username: str, first_name: str, success: bool):
-    stats = load_stats()
-    uid = str(user_id)
-    if uid not in stats["users"]:
-        stats["users"][uid] = {
-            "username": username or "",
-            "first_name": first_name or "",
-            "first_seen": datetime.utcnow().isoformat(),
-            "downloads": 0,
-            "success": 0,
-            "fail": 0,
-        }
-    stats["users"][uid]["downloads"] += 1
-    if success:
-        stats["users"][uid]["success"] += 1
-    else:
-        stats["users"][uid]["fail"] += 1
-    stats["total_downloads"] += 1
-    save_stats(stats)
+YDL_SHORT_OPTS = {
+    'format': 'worst[height>=240]/worst',
+    'outtmpl': '/tmp/short_%(id)s.%(ext)s',
+    'quiet': True,
+    'no_warnings': True,
+    'max_filesize': MAX_FILE_SIZE,
+    'merge_output_format': 'mp4',
+}
 
 
-# ─── Video Downloader ───
-async def download_video(url, quality="best"):
-    import yt_dlp
+# ═══════════════════════════════════════════════════════════
+# أوامر البوت
+# ═══════════════════════════════════════════════════════════
+async def start_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = ("🎬 **بوت تحميل الفيديوهات**\n\n"
+            "أرسل رابط فيديو وسيتم تحميله لك\n\n"
+            "**المنصات المدعومة:**\n"
+            "• YouTube\n"
+            "• Twitter / X\n"
+            "• Instagram\n"
+            "• TikTok\n"
+            "• Facebook\n"
+            "• Reddit\n"
+            "• وأكثر...\n\n"
+            "**الأوامر:**\n"
+            "• `/start` — التعليمات\n"
+            "• `/audio رابط` — تحميل صوت فقط 🎵\n"
+            "• `/quality` — تغيير الجودة")
+    await update.message.reply_text(text, parse_mode='Markdown')
 
-    ydl_opts = {
-        "format": quality,
-        "outtmpl": str(DOWNLOAD_DIR / "%(title).50s_%(id)s.%(ext)s"),
-        "max_filesize": MAX_FILE_SIZE_MB * 1024 * 1024,
-        "no_warnings": True,
-        "quiet": True,
-        "socket_timeout": 30,
-        "retries": 3,
-        "noplaylist": True,
-    }
+
+async def audio_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    url = update.message.text.replace('/audio', '').strip()
+    if not url:
+        await update.message.reply_text(
+            '❌ أرسل الرابط هكذا:\n`/audio https://...`',
+            parse_mode='Markdown'
+        )
+        return
+    await process_url(update, ctx, url, mode='audio')
+
+
+async def quality_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not ctx.user_data.get('quality'):
+        ctx.user_data['quality'] = 'high'
+    current = ctx.user_data['quality']
+    qmap = {'high': 'medium', 'medium': 'low', 'low': 'high'}
+    qar = {'high': 'عالية 🔵', 'medium': 'متوسطة 🟡', 'low': 'منخفضة 🟢'}
+    ctx.user_data['quality'] = qmap[current]
+    new_q = qmap[current]
+    await update.message.reply_text(f'✅ الجودة: **{qar[new_q]}**', parse_mode='Markdown')
+
+
+# ═══════════════════════════════════════════════════════════
+# فحص الروابط
+# ═══════════════════════════════════════════════════════════
+def is_url(text: str) -> bool:
+    return any(text.startswith(p) for p in ['http://', 'https://', 't.me/'])
+
+
+# ═══════════════════════════════════════════════════════════
+# تحميل وإرسال
+# ═══════════════════════════════════════════════════════════
+async def process_url(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                     url: str, mode: str = 'video'):
+    processing = await update.message.reply_text('⏳ جاري التحميل... انتظر')
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = await asyncio.to_thread(ydl.extract_info, url, download=True)
-            if info is None:
-                return None, None, None, "فشل في استخراج معلومات الفيديو"
+        quality = (ctx.user_data or {}).get('quality', 'high')
 
-            filepath = ydl.prepare_filename(info)
-            title = info.get("title", "بدون عنوان")[:100]
-            filesize = info.get("filesize") or info.get("filesize_approx") or 0
-            filesize_mb = round(filesize / (1024 * 1024), 1) if filesize else None
-
-            if not Path(filepath).exists():
-                return None, None, None, "الملف لم يتم تحميله"
-
-            return filepath, title, filesize_mb, None
-
-    except yt_dlp.utils.MaxDownloadSizeError:
-        return None, None, None, "الفديو أكبر من 50 ميجابايت"
-    except yt_dlp.utils.UnsupportedError:
-        return None, None, None, "هذه المنصة غير مدعومة"
-    except yt_dlp.utils.ExtractorError as e:
-        return None, None, None, f"خطأ في الاستخراج: {str(e)[:150]}"
-    except Exception as e:
-        logger.error(f"Download error: {e}")
-        return None, None, None, f"خطأ: {str(e)[:150]}"
-
-
-# ─── Platform Detection ───
-def detect_platform(url):
-    u = url.lower()
-    if "youtube.com" in u or "youtu.be" in u: return "YouTube"
-    if "x.com" in u or "twitter.com" in u: return "Twitter/X"
-    if "instagram.com" in u: return "Instagram"
-    if "tiktok.com" in u: return "TikTok"
-    if "facebook.com" in u or "fb.watch" in u: return "Facebook"
-    if "dailymotion.com" in u: return "Dailymotion"
-    if "vimeo.com" in u: return "Vimeo"
-    if "reddit.com" in u: return "Reddit"
-    return "أخرى"
-
-
-# ─── Handlers ───
-async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("البوت شغّال! ✅")
-
-
-async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    await update.message.reply_text(
-        f"سلام {user.first_name}! ⚡\n\n"
-        "ارسل لي رابط فيديو من اي منصة وارجع لك ملف الفيديو.\n\n"
-        "**المنصات:** YouTube, Twitter/X, Instagram, TikTok, Facebook, والمزيد\n\n"
-        "**الحد الأقصى:** 50 ميجابايت",
-        parse_mode=ParseMode.MARKDOWN,
-    )
-
-
-async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if ADMIN_IDS and user.id not in ADMIN_IDS:
-        await update.message.reply_text("هذا الأمر للمسؤولين فقط.")
-        return
-
-    stats = load_stats()
-    total = stats["total_downloads"]
-    unique = len(stats["users"])
-    started = stats.get("started_at", "?")[:10]
-
-    text = (
-        f"📊 **إحصائيات**\n\n"
-        f"التشغيل: `{started}`\n"
-        f"الطلبات: **{total}**\n"
-        f"المستخدمون: **{unique}**\n\n"
-    )
-
-    top = sorted(stats["users"].items(), key=lambda x: x[1]["downloads"], reverse=True)[:10]
-    if top:
-        text += "**الأكثر نشاطاً:**\n"
-        for i, (uid, d) in enumerate(top, 1):
-            name = d.get("first_name") or d.get("username") or uid
-            text += f"{i}. {name} - {d['downloads']} طلب\n"
-
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
-
-
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = update.message.text.strip()
-    platform = detect_platform(url)
-
-    keyboard = [
-        [InlineKeyboardButton("🔴 أفضل جودة", callback_data=f"dl|best|{url[:200]}")],
-        [
-            InlineKeyboardButton("🟢 متوسطة 480p", callback_data=f"dl|medium|{url[:200]}"),
-            InlineKeyboardButton("🟡 صوت فقط", callback_data=f"dl|audio|{url[:200]}"),
-        ],
-    ]
-
-    await update.message.reply_text(
-        f"🎬 **{platform}**\n\nاختر الجودة:⬇️",
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=InlineKeyboardMarkup(keyboard),
-    )
-
-
-async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-
-    parts = query.data.split("|", 2)
-    if len(parts) != 3:
-        await query.edit_message_text("خطأ.")
-        return
-
-    qtype, quality, url = parts
-
-    if quality == "best":
-        fmt = "best[filesize<50M][ext=mp4]/best[filesize<50M]/best[ext=mp4]/best"
-        label = "🔴 أفضل جودة"
-    elif quality == "medium":
-        fmt = "best[height<=480][ext=mp4]/best[height<=480]"
-        label = "🟢 جودة متوسطة"
-    else:
-        fmt = "bestaudio[ext=m4a]/bestaudio"
-        label = "🟡 صوت فقط"
-
-    await query.edit_message_text(
-        f"🎬 {detect_platform(url)} | {label}\n\n⏳ جاري التحميل...",
-        parse_mode=ParseMode.MARKDOWN,
-    )
-
-    filepath, title, size_mb, error = await download_video(url, fmt)
-    record_usage(query.from_user.id, query.from_user.username, query.from_user.first_name, error is None)
-
-    if error:
-        await query.edit_message_text(f"❌ **فشل:** {error}", parse_mode=ParseMode.MARKDOWN)
-        return
-
-    try:
-        cap = f"🎬 {title}"
-        if size_mb:
-            cap += f"\n💾 {size_mb} MB"
-
-        with open(filepath, "rb") as f:
-            if qtype == "audio":
-                await context.bot.send_audio(chat_id=query.message.chat_id, audio=f, title=title, caption=cap)
-            else:
-                await context.bot.send_video(chat_id=query.message.chat_id, video=f, caption=cap, supports_streaming=True)
-        await query.message.delete()
-    except Exception as e:
-        err = str(e)
-        if "too large" in err.lower() or "too big" in err.lower():
-            await query.edit_message_text("❌ الفيديو أكبر من 50MB. جرب جودة متوسطة أو صوت فقط.", parse_mode=ParseMode.MARKDOWN)
+        if mode == 'audio':
+            opts = YDL_AUDIO_OPTS.copy()
+        elif quality == 'low':
+            opts = YDL_SHORT_OPTS.copy()
         else:
-            await query.edit_message_text(f"❌ {err[:150]}", parse_mode=ParseMode.MARKDOWN)
-    finally:
+            opts = YDL_VIDEO_OPTS.copy()
+            if quality == 'medium':
+                opts['format'] = 'best[filesize<20M]/bestvideo[filesize<20M]+bestaudio/best'
+
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if not info:
+                raise Exception('لم يتم العثور على فيديو')
+
+            filename = ydl.prepare_filename(info)
+
+            # بحث عن الملف بعد التحويل
+            if not os.path.exists(filename):
+                vid_id = info.get('id', '')
+                for ext in ['mp4', 'mp3', 'webm', 'mkv']:
+                    for prefix in ['video_', 'audio_', 'short_']:
+                        candidate = f'/tmp/{prefix}{vid_id}.{ext}'
+                        if os.path.exists(candidate):
+                            filename = candidate
+                            break
+                    if os.path.exists(filename):
+                        break
+
+            if not os.path.exists(filename):
+                # بحث أوسع
+                possible = list(Path('/tmp').glob(f'*{info.get("id", "")}*'))
+                if possible:
+                    filename = str(possible[-1])
+                else:
+                    raise Exception('فشل حفظ الملف')
+
+            # معلومات
+            title = info.get('title', 'بدون عنوان')[:100]
+            duration = info.get('duration', 0)
+            if duration:
+                mins, secs = divmod(int(duration), 60)
+                hours, mins = divmod(mins, 60)
+                dur_str = f'{hours}:{mins:02d}:{secs:02d}' if hours else f'{mins}:{secs:02d}'
+            else:
+                dur_str = ''
+
+            await processing.delete()
+
+            # إرسال
+            caption = f'🎵 {title}' if mode == 'audio' else f'🎬 {title}'
+            if dur_str:
+                caption += f'  |  ⏱ {dur_str}'
+
+            with open(filename, 'rb') as f:
+                if mode == 'audio':
+                    await update.message.reply_audio(f, caption=caption[:1024])
+                else:
+                    await update.message.reply_video(f, caption=caption[:1024],
+                                                       supports_streaming=True)
+
+        # حذف الملف
         try:
-            if filepath and Path(filepath).exists():
-                Path(filepath).unlink()
+            os.remove(filename)
+        except Exception:
+            pass
+
+    except yt_dlp.utils.FileTooBigError:
+        await processing.edit_text(
+            '❌ الفيديو كبير (>50MB)\n📥 جرّب `/quality` وخليها متوسطة'
+        )
+    except yt_dlp.utils.UnsupportedError:
+        await processing.edit_text('❌ هذه المنصة غير مدعومة')
+    except Exception as e:
+        err = str(e)[:200]
+        try:
+            await processing.edit_text(f'❌ خطأ: {err}')
         except Exception:
             pass
 
 
-async def error_handler(update, context):
-    logger.error(f"Error: {context.error}", exc_info=context.error)
+async def handle_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text or ''
+    if is_url(text):
+        await process_url(update, ctx, text, mode='video')
 
 
-# ─── STARTUP ───
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
+# ═══════════════════════════════════════════════════════════
+# تشغيل البوت
+# ═══════════════════════════════════════════════════════════
+def main():
+    if not BOT_TOKEN:
+        print('❌ BOT_TOKEN غير موجود!')
+        sys.exit(1)
 
-    # 1) Flask in daemon thread
-    def _flask():
-        flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
-    Thread(target=_flask, daemon=True).start()
-    print(f"[OK] Flask on port {port}", flush=True)
+    print('🚀 تشغيل بوت تحميل الفيديوهات...')
+    app = Application.builder().token(BOT_TOKEN).build()
 
-    # 2) Build bot
-    print("[OK] Building bot...", flush=True)
-    application = Application.builder().token(BOT_TOKEN).build()
-    application.add_handler(CommandHandler("start", start_cmd))
-    application.add_handler(CommandHandler("ping", ping_cmd))
-    application.add_handler(CommandHandler("stats", stats_cmd))
-    application.add_handler(CallbackQueryHandler(handle_callback, pattern=r"^dl\|"))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    application.add_error_handler(error_handler)
-    print("[OK] Handlers registered", flush=True)
+    app.add_handler(CommandHandler('start', start_cmd))
+    app.add_handler(CommandHandler('audio', audio_cmd))
+    app.add_handler(CommandHandler('quality', quality_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    # 3) Run bot in main thread
-    print("[OK] Starting polling...", flush=True)
-    application.run_polling(drop_pending_updates=True)
+    async def post_init(app):
+        commands = [
+            BotCommand('start', 'التعليمات'),
+            BotCommand('audio', 'تحميل صوت فقط'),
+            BotCommand('quality', 'تغيير الجودة'),
+        ]
+        await app.bot.set_my_commands(commands)
+        print('✅ البوت جاهز')
+
+    app.post_init = post_init
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == '__main__':
+    main()
