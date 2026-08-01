@@ -5,7 +5,9 @@ import logging
 import asyncio
 from pathlib import Path
 from datetime import datetime
+from threading import Thread
 
+from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     Application,
@@ -30,9 +32,14 @@ ADMIN_IDS = json.loads(os.environ.get("ADMIN_IDS", "[]"))
 STATS_FILE = Path("/tmp/bot_stats.json")
 DOWNLOAD_DIR = Path("/tmp/downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
-
-# Telegram max file size: 50 MB for bots
 MAX_FILE_SIZE_MB = 50
+
+# ─── Flask (keep-alive for Render) ───
+flask_app = Flask("")
+
+@flask_app.route("/")
+def health():
+    return "OK", 200
 
 # ─── Stats Management ───
 def load_stats() -> dict:
@@ -318,8 +325,8 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     logger.error(f"Bot error: {context.error}", exc_info=context.error)
 
 
-# ─── Main ───
-def main():
+# ─── Telegram Bot (runs in a thread) ───
+def run_bot():
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start_cmd))
@@ -328,9 +335,19 @@ def main():
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_error_handler(error_handler)
 
-    logger.info("Bot is starting...")
+    logger.info("Telegram bot starting with polling...")
     app.run_polling(drop_pending_updates=True)
 
 
+# ─── Main ───
 if __name__ == "__main__":
-    main()
+    port = int(os.environ.get("PORT", 10000))
+
+    # Start Telegram bot in background thread
+    bot_thread = Thread(target=run_bot, daemon=True)
+    bot_thread.start()
+    logger.info("Bot thread started")
+
+    # Run Flask on main thread (Render needs this to detect the port)
+    logger.info(f"Flask starting on port {port}...")
+    flask_app.run(host="0.0.0.0", port=port)
