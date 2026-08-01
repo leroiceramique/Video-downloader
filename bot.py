@@ -34,14 +34,15 @@ DOWNLOAD_DIR = Path("/tmp/downloads")
 DOWNLOAD_DIR.mkdir(exist_ok=True)
 MAX_FILE_SIZE_MB = 50
 
-# ─── Flask (keep-alive for Render) ───
+# ─── Flask (health check for Render) ───
 flask_app = Flask("")
 
 @flask_app.route("/")
 def health():
     return "OK", 200
 
-# ─── Stats Management ───
+
+# ─── Stats ───
 def load_stats() -> dict:
     if STATS_FILE.exists():
         try:
@@ -77,7 +78,7 @@ def record_usage(user_id: int, username: str, first_name: str, success: bool):
 
 
 # ─── Video Downloader ───
-async def download_video(url: str, quality: str = "best") -> tuple[str | None, str | None, float | None, str | None]:
+async def download_video(url, quality="best"):
     import yt_dlp
 
     ydl_opts = {
@@ -108,58 +109,44 @@ async def download_video(url: str, quality: str = "best") -> tuple[str | None, s
             return filepath, title, filesize_mb, None
 
     except yt_dlp.utils.MaxDownloadSizeError:
-        return None, None, None, f"الفديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت (الحد الأقصى لتيليجرام)"
+        return None, None, None, "الفديو أكبر من 50 ميجابايت"
     except yt_dlp.utils.UnsupportedError:
-        return None, None, None, "هذه المنصة غير مدعومة بعد"
+        return None, None, None, "هذه المنصة غير مدعومة"
     except yt_dlp.utils.ExtractorError as e:
-        return None, None, None, f"خطأ في استخراج الفيديو: {str(e)[:200]}"
+        return None, None, None, f"خطأ في الاستخراج: {str(e)[:150]}"
     except Exception as e:
         logger.error(f"Download error: {e}")
-        return None, None, None, f"خطأ غير متوقع: {str(e)[:200]}"
+        return None, None, None, f"خطأ: {str(e)[:150]}"
 
 
 # ─── Platform Detection ───
-def detect_platform(url: str) -> str:
-    url_lower = url.lower()
-    if "youtube.com" in url_lower or "youtu.be" in url_lower:
-        return "YouTube"
-    elif "x.com" in url_lower or "twitter.com" in url_lower:
-        return "Twitter/X"
-    elif "instagram.com" in url_lower:
-        return "Instagram"
-    elif "tiktok.com" in url_lower:
-        return "TikTok"
-    elif "facebook.com" in url_lower or "fb.watch" in url_lower:
-        return "Facebook"
-    elif "dailymotion.com" in url_lower:
-        return "Dailymotion"
-    elif "vimeo.com" in url_lower:
-        return "Vimeo"
-    elif "reddit.com" in url_lower:
-        return "Reddit"
+def detect_platform(url):
+    u = url.lower()
+    if "youtube.com" in u or "youtu.be" in u: return "YouTube"
+    if "x.com" in u or "twitter.com" in u: return "Twitter/X"
+    if "instagram.com" in u: return "Instagram"
+    if "tiktok.com" in u: return "TikTok"
+    if "facebook.com" in u or "fb.watch" in u: return "Facebook"
+    if "dailymotion.com" in u: return "Dailymotion"
+    if "vimeo.com" in u: return "Vimeo"
+    if "reddit.com" in u: return "Reddit"
     return "أخرى"
 
 
 # ─── Handlers ───
+async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("البوت شغّال! ✅")
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    text = (
-        f"سلام {user.first_name}! \u26A1\n\n"
-        "ارسل لي رابط فيديو من اي منصة وارجع لك ملف الفيديو للتحميل.\n\n"
-        "**المنصات المدعومة:**\n"
-        "\u2022 YouTube\n"
-        "\u2022 Twitter / X\n"
-        "\u2022 Instagram\n"
-        "\u2022 TikTok\n"
-        "\u2022 Facebook\n"
-        "\u2022 Dailymotion\n"
-        "\u2022 Vimeo\n"
-        "\u2022 Reddit\n"
-        "\u2022 والمزيد...\n\n"
-        "**الحد الأقصى:** 50 ميجابايت\n"
-        "**ملاحظة:** اضغط على زر الجودة بعد إرسال الرابط"
+    await update.message.reply_text(
+        f"سلام {user.first_name}! ⚡\n\n"
+        "ارسل لي رابط فيديو من اي منصة وارجع لك ملف الفيديو.\n\n"
+        "**المنصات:** YouTube, Twitter/X, Instagram, TikTok, Facebook, والمزيد\n\n"
+        "**الحد الأقصى:** 50 ميجابايت",
+        parse_mode=ParseMode.MARKDOWN,
     )
-    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -170,31 +157,22 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     stats = load_stats()
     total = stats["total_downloads"]
-    unique_users = len(stats["users"])
-    started = stats.get("started_at", "غير معروف")
-
-    top_users = sorted(
-        stats["users"].items(),
-        key=lambda x: x[1]["downloads"],
-        reverse=True,
-    )[:10]
+    unique = len(stats["users"])
+    started = stats.get("started_at", "?")[:10]
 
     text = (
-        f"\U0001F4CA **إحصائيات البوت**\n\n"
-        f"\U0001F4C5 تاريخ التشغيل: `{started[:10]}`\n"
-        f"\U0001F504 إجمالي الطلبات: **{total}**\n"
-        f"\U0001F465 المستخدمون الفريدون: **{unique_users}**\n\n"
+        f"📊 **إحصائيات**\n\n"
+        f"التشغيل: `{started}`\n"
+        f"الطلبات: **{total}**\n"
+        f"المستخدمون: **{unique}**\n\n"
     )
 
-    if top_users:
-        text += "**\U0001F3C6 أكثر المستخدمين نشاطاً:**\n"
-        for i, (uid, data) in enumerate(top_users, 1):
-            name = data.get("first_name") or data.get("username") or uid
-            username_display = f"@{data['username']}" if data.get("username") else ""
-            text += (
-                f"{i}. {name} {username_display}\n"
-                f"   \u2502 {data['downloads']} طلب ({data['success']} نجح, {data['fail']} فشل)\n"
-            )
+    top = sorted(stats["users"].items(), key=lambda x: x[1]["downloads"], reverse=True)[:10]
+    if top:
+        text += "**الأكثر نشاطاً:**\n"
+        for i, (uid, d) in enumerate(top, 1):
+            name = d.get("first_name") or d.get("username") or uid
+            text += f"{i}. {name} - {d['downloads']} طلب\n"
 
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
@@ -204,115 +182,70 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     platform = detect_platform(url)
 
     keyboard = [
+        [InlineKeyboardButton("🔴 أفضل جودة", callback_data=f"dl|best|{url[:200]}")],
         [
-            InlineKeyboardButton(
-                "\U0001F534 أفضل جودة (MP4)",
-                callback_data=f"dl|best|{url[:200]}",
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                "\U0001F7E2 جودة متوسطة (480p)",
-                callback_data=f"dl|medium|{url[:200]}",
-            ),
-            InlineKeyboardButton(
-                "\U0001F7E1 صوت فقط",
-                callback_data=f"dl|audio|{url[:200]}",
-            ),
+            InlineKeyboardButton("🟢 متوسطة 480p", callback_data=f"dl|medium|{url[:200]}"),
+            InlineKeyboardButton("🟡 صوت فقط", callback_data=f"dl|audio|{url[:200]}"),
         ],
     ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
 
     await update.message.reply_text(
-        f"\U0001F3AC المنصة: **{platform}**\n\n"
-        f"اختر الجودة المطلوبة \u2B07\uFE0F",
+        f"🎬 **{platform}**\n\nاختر الجودة:⬇️",
         parse_mode=ParseMode.MARKDOWN,
-        reply_markup=reply_markup,
+        reply_markup=InlineKeyboardMarkup(keyboard),
     )
 
 
-async def handle_quality_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
 
-    user = query.from_user
-    data_parts = query.data.split("|", 2)
-
-    if len(data_parts) != 3:
-        await query.edit_message_text("خطأ في البيانات.")
+    parts = query.data.split("|", 2)
+    if len(parts) != 3:
+        await query.edit_message_text("خطأ.")
         return
 
-    quality_type, quality, url = data_parts
+    qtype, quality, url = parts
 
     if quality == "best":
-        format_str = "best[filesize<50M][ext=mp4]/best[filesize<50M]/best[ext=mp4]/best"
-        quality_label = "\U0001F534 أفضل جودة"
+        fmt = "best[filesize<50M][ext=mp4]/best[filesize<50M]/best[ext=mp4]/best"
+        label = "🔴 أفضل جودة"
     elif quality == "medium":
-        format_str = "best[height<=480][ext=mp4]/best[height<=480]"
-        quality_label = "\U0001F7E2 جودة متوسطة"
+        fmt = "best[height<=480][ext=mp4]/best[height<=480]"
+        label = "🟢 جودة متوسطة"
     else:
-        format_str = "bestaudio[ext=m4a]/bestaudio"
-        quality_label = "\U0001F7E1 صوت فقط"
-
-    platform = detect_platform(url)
+        fmt = "bestaudio[ext=m4a]/bestaudio"
+        label = "🟡 صوت فقط"
 
     await query.edit_message_text(
-        f"\U0001F3AC المنصة: **{platform}**\n"
-        f"\U0001F3A5 الجودة: {quality_label}\n\n"
-        f"\u23F3 جاري التحميل... قد يستغرق بضع ثوانٍ",
+        f"🎬 {detect_platform(url)} | {label}\n\n⏳ جاري التحميل...",
         parse_mode=ParseMode.MARKDOWN,
     )
 
-    filepath, title, filesize_mb, error = await download_video(url, format_str)
-
-    success = error is None
-    record_usage(user.id, user.username, user.first_name, success)
+    filepath, title, size_mb, error = await download_video(url, fmt)
+    record_usage(query.from_user.id, query.from_user.username, query.from_user.first_name, error is None)
 
     if error:
-        await query.edit_message_text(
-            f"\u274C **فشل التحميل**\n\n"
-            f"**السبب:** {error}\n\n"
-            f"جرب مرة أخرى أو أرسل رابطاً آخر.",
-            parse_mode=ParseMode.MARKDOWN,
-        )
+        await query.edit_message_text(f"❌ **فشل:** {error}", parse_mode=ParseMode.MARKDOWN)
         return
 
     try:
-        caption = f"\U0001F3AC {title}"
-        if filesize_mb:
-            caption += f"\n\U0001F4BE {filesize_mb} MB"
+        cap = f"🎬 {title}"
+        if size_mb:
+            cap += f"\n💾 {size_mb} MB"
 
         with open(filepath, "rb") as f:
-            if quality_type == "audio":
-                await context.bot.send_audio(
-                    chat_id=query.message.chat_id,
-                    audio=f,
-                    title=title,
-                    caption=caption,
-                )
+            if qtype == "audio":
+                await context.bot.send_audio(chat_id=query.message.chat_id, audio=f, title=title, caption=cap)
             else:
-                await context.bot.send_video(
-                    chat_id=query.message.chat_id,
-                    video=f,
-                    caption=caption,
-                    supports_streaming=True,
-                )
-
+                await context.bot.send_video(chat_id=query.message.chat_id, video=f, caption=cap, supports_streaming=True)
         await query.message.delete()
-
     except Exception as e:
-        err_str = str(e)
-        if "too large" in err_str.lower() or "too big" in err_str.lower():
-            await query.edit_message_text(
-                f"\u274C الفيديو أكبر من الحد المسموح (50 MB)\n\n"
-                f"جرب اختيار **جودة متوسطة** أو **صوت فقط**.",
-                parse_mode=ParseMode.MARKDOWN,
-            )
+        err = str(e)
+        if "too large" in err.lower() or "too big" in err.lower():
+            await query.edit_message_text("❌ الفيديو أكبر من 50MB. جرب جودة متوسطة أو صوت فقط.", parse_mode=ParseMode.MARKDOWN)
         else:
-            await query.edit_message_text(
-                f"\u274C خطأ في الإرسال: {err_str[:200]}",
-                parse_mode=ParseMode.MARKDOWN,
-            )
+            await query.edit_message_text(f"❌ {err[:150]}", parse_mode=ParseMode.MARKDOWN)
     finally:
         try:
             if filepath and Path(filepath).exists():
@@ -321,33 +254,31 @@ async def handle_quality_callback(update: Update, context: ContextTypes.DEFAULT_
             pass
 
 
-async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    logger.error(f"Bot error: {context.error}", exc_info=context.error)
+async def error_handler(update, context):
+    logger.error(f"Error: {context.error}", exc_info=context.error)
 
 
-# ─── Telegram Bot (runs in a thread) ───
-def run_bot():
-    app = Application.builder().token(BOT_TOKEN).build()
-
-    app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CommandHandler("stats", stats_cmd))
-    app.add_handler(CallbackQueryHandler(handle_quality_callback, pattern=r"^dl\|"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    app.add_error_handler(error_handler)
-
-    logger.info("Telegram bot starting with polling...")
-    app.run_polling(drop_pending_updates=True)
-
-
-# ─── Main ───
+# ─── STARTUP ───
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
 
-    # Start Telegram bot in background thread
-    bot_thread = Thread(target=run_bot, daemon=True)
-    bot_thread.start()
-    logger.info("Bot thread started")
+    # 1) Flask in daemon thread
+    def _flask():
+        flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
+    Thread(target=_flask, daemon=True).start()
+    print(f"[OK] Flask on port {port}", flush=True)
 
-    # Run Flask on main thread (Render needs this to detect the port)
-    logger.info(f"Flask starting on port {port}...")
-    flask_app.run(host="0.0.0.0", port=port)
+    # 2) Build bot
+    print("[OK] Building bot...", flush=True)
+    application = Application.builder().token(BOT_TOKEN).build()
+    application.add_handler(CommandHandler("start", start_cmd))
+    application.add_handler(CommandHandler("ping", ping_cmd))
+    application.add_handler(CommandHandler("stats", stats_cmd))
+    application.add_handler(CallbackQueryHandler(handle_callback, pattern=r"^dl\|"))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    application.add_error_handler(error_handler)
+    print("[OK] Handlers registered", flush=True)
+
+    # 3) Run bot in main thread
+    print("[OK] Starting polling...", flush=True)
+    application.run_polling(drop_pending_updates=True)
