@@ -11,3 +11,11 @@ services:
         value: "[]"
       - key: PYTHON_VERSION
         value: "3.11.6"
+
+  - type: cron
+    name: keep-alive
+    schedule: "*/5 * * * *"
+    command: curl -sf https://video-downloader-bot.onrender.com/ > /dev/null 2>&1 || true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.6"
