@@ -4,6 +4,7 @@ import json
 import logging
 import asyncio
 import time
+import urllib.request
 from pathlib import Path
 from threading import Thread
 
@@ -264,6 +265,20 @@ def _clean_download_dir():
             pass
 
 # ═══════════════════════════════════════════════════════════════
+# Self-ping — prevents Render free tier from sleeping
+# ═══════════════════════════════════════════════════════════════
+async def _self_ping():
+    port = os.environ.get("PORT", 10000)
+    url = f"http://0.0.0.0:{port}/"
+    while True:
+        await asyncio.sleep(300)  # every 5 minutes
+        try:
+            urllib.request.urlopen(url, timeout=5)
+            logger.info("Self-ping OK")
+        except Exception as e:
+            logger.warning(f"Self-ping failed: {e}")
+
+# ═══════════════════════════════════════════════════════════════
 # Handlers
 # ═══════════════════════════════════════════════════════════════
 async def start_cmd(update, context):
@@ -402,12 +417,22 @@ async def error_handler(update, context):
 # ═══════════════════════════════════════════════════════════════
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
+
     def _run_flask():
         flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
     Thread(target=_run_flask, daemon=True).start()
     print(f"[OK] Flask on port {port}", flush=True)
+
     print("[OK] Building bot...", flush=True)
     app = Application.builder().token(BOT_TOKEN).build()
+
+    # Self-ping on startup (stays in event loop)
+    async def post_init(application):
+        asyncio.create_task(_self_ping())
+        print("[OK] Self-ping started (every 5 min)", flush=True)
+
+    app.post_init = post_init
+
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("ping", ping_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
