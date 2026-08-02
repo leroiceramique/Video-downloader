@@ -11,18 +11,11 @@ from threading import Thread
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    CallbackQueryHandler,
-    filters,
-    ContextTypes,
+    Application, CommandHandler, MessageHandler,
+    CallbackQueryHandler, filters, ContextTypes,
 )
 from telegram.constants import ParseMode
 
-# ═══════════════════════════════════════════════════════════════
-# Config
-# ═══════════════════════════════════════════════════════════════
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_IDS = json.loads(os.environ.get("ADMIN_IDS", "[]"))
 STATS_FILE = Path("/tmp/bot_stats.json")
@@ -37,32 +30,16 @@ for f in DOWNLOAD_DIR.iterdir():
     except Exception:
         pass
 
-# ═══════════════════════════════════════════════════════════════
-# Logging
-# ═══════════════════════════════════════════════════════════════
-logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    level=logging.INFO,
-)
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# ═══════════════════════════════════════════════════════════════
-# Flask health check
-# ═══════════════════════════════════════════════════════════════
 flask_app = Flask("")
-
 @flask_app.route("/")
 def health():
     return "OK", 200
 
-# ═══════════════════════════════════════════════════════════════
-# Concurrency control
-# ═══════════════════════════════════════════════════════════════
 _dl_semaphore = asyncio.Semaphore(1)
 
-# ═══════════════════════════════════════════════════════════════
-# URL store
-# ═══════════════════════════════════════════════════════════════
 _url_store = {}
 _url_counter = 0
 
@@ -90,9 +67,6 @@ def _cleanup_url_store(max_age=600, max_entries=500):
         for k in sorted_keys[:len(_url_store) - max_entries]:
             del _url_store[k]
 
-# ═══════════════════════════════════════════════════════════════
-# Stats
-# ═══════════════════════════════════════════════════════════════
 def load_stats():
     if STATS_FILE.exists():
         try:
@@ -120,9 +94,6 @@ def record_usage(user_id, username, first_name, success):
     stats["total_downloads"] += 1
     save_stats(stats)
 
-# ═══════════════════════════════════════════════════════════════
-# URL validation & platform detection
-# ═══════════════════════════════════════════════════════════════
 URL_PATTERN = re.compile(r"https?://\S+")
 
 def detect_platform(url):
@@ -144,9 +115,6 @@ def detect_platform(url):
             return name
     return "أخرى"
 
-# ═══════════════════════════════════════════════════════════════
-# Video download via subprocess
-# ═══════════════════════════════════════════════════════════════
 async def download_video(url, quality):
     output_template = str(DOWNLOAD_DIR / "%(id)s.%(ext)s")
     cmd = [
@@ -156,7 +124,7 @@ async def download_video(url, quality):
         "--no-warnings", "--quiet",
         "--socket-timeout", "30", "--retries", "2",
         "--http-chunk-size", "10485760",
-        "--print", "json",
+        "--write-info-json",
     ]
     if "audio" not in quality:
         cmd.extend(["--merge-output-format", "mp4"])
@@ -165,9 +133,7 @@ async def download_video(url, quality):
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=DOWNLOAD_TIMEOUT)
@@ -188,26 +154,35 @@ async def download_video(url, quality):
             logger.error(f"yt-dlp rc={proc.returncode}: {err_text[:300]}")
             return None, None, None, _categorize_error(err_text)
 
-        if not stdout.strip():
-            return None, None, None, "لم يتم استخراج معلومات الفيديو"
+        # Find info.json file first
+        info_file = None
+        video_file = None
+        for f in DOWNLOAD_DIR.iterdir():
+            if f.name.endswith(".info.json"):
+                info_file = f
+            elif f.stat().st_size > 0:
+                video_file = f
 
-        try:
-            info = json.loads(stdout.decode("utf-8"))
-        except json.JSONDecodeError:
-            logger.error("Failed to parse yt-dlp JSON")
-            filepath = _find_downloaded_file({})
-            if filepath:
-                return filepath, Path(filepath).stem[:100], None, None
-            return None, None, None, "فشل في تحليل بيانات الفيديو"
+        # Read metadata from info.json
+        title = "بدون عنوان"
+        filesize_mb = None
+        if info_file:
+            try:
+                info = json.loads(info_file.read_text())
+                title = info.get("title", title)[:100]
+                filesize = info.get("filesize") or info.get("filesize_approx") or 0
+                filesize_mb = round(filesize / (1024 * 1024), 1) if filesize else None
+            except Exception:
+                pass
+            try:
+                info_file.unlink()
+            except Exception:
+                pass
 
-        filepath = _find_downloaded_file(info)
-        if not filepath:
-            return None, None, None, "الملف لم يتم حفظه بشكل صحيح"
+        if not video_file:
+            return None, None, None, "الملف لم يتم تحميله"
 
-        title = info.get("title", "بدون عنوان")[:100]
-        filesize = info.get("filesize") or info.get("filesize_approx") or 0
-        filesize_mb = round(filesize / (1024 * 1024), 1) if filesize else None
-        return filepath, title, filesize_mb, None
+        return str(video_file), title, filesize_mb, None
 
     except Exception as e:
         logger.error(f"Download error: {e}", exc_info=True)
@@ -237,26 +212,6 @@ def _categorize_error(err_text):
         return "الجودة المطلوبة غير متوفرة. جرب جودة أخرى."
     return f"خطأ في التحميل: {err_text[:120]}"
 
-def _find_downloaded_file(info):
-    vid_id = info.get("id", "")
-    ext = info.get("ext", "")
-    if vid_id:
-        for f in DOWNLOAD_DIR.iterdir():
-            if vid_id in f.name and f.stat().st_size > 0:
-                return str(f)
-    if ext and vid_id:
-        candidate = DOWNLOAD_DIR / f"{vid_id}.{ext}"
-        if candidate.exists() and candidate.stat().st_size > 0:
-            return str(candidate)
-    try:
-        files = sorted(DOWNLOAD_DIR.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
-        for f in files:
-            if f.stat().st_size > 0:
-                return str(f)
-    except Exception:
-        pass
-    return None
-
 def _clean_download_dir():
     for f in DOWNLOAD_DIR.iterdir():
         try:
@@ -264,23 +219,19 @@ def _clean_download_dir():
         except Exception:
             pass
 
-# ═══════════════════════════════════════════════════════════════
-# Self-ping — prevents Render free tier from sleeping
-# ═══════════════════════════════════════════════════════════════
 async def _self_ping():
-    port = os.environ.get("PORT", 10000)
-    url = f"http://0.0.0.0:{port}/"
+    public_url = os.environ.get("RENDER_EXTERNAL_URL", "")
+    if not public_url:
+        logger.warning("No RENDER_EXTERNAL_URL, self-ping disabled")
+        return
     while True:
-        await asyncio.sleep(300)  # every 5 minutes
+        await asyncio.sleep(300)
         try:
-            urllib.request.urlopen(url, timeout=5)
+            urllib.request.urlopen(public_url, timeout=10)
             logger.info("Self-ping OK")
         except Exception as e:
             logger.warning(f"Self-ping failed: {e}")
 
-# ═══════════════════════════════════════════════════════════════
-# Handlers
-# ═══════════════════════════════════════════════════════════════
 async def start_cmd(update, context):
     user = update.effective_user
     await update.message.reply_text(
@@ -412,27 +363,18 @@ async def handle_callback(update, context):
 async def error_handler(update, context):
     logger.error(f"Handler error: {context.error}", exc_info=context.error)
 
-# ═══════════════════════════════════════════════════════════════
-# Startup
-# ═══════════════════════════════════════════════════════════════
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
-
     def _run_flask():
         flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
     Thread(target=_run_flask, daemon=True).start()
     print(f"[OK] Flask on port {port}", flush=True)
-
     print("[OK] Building bot...", flush=True)
     app = Application.builder().token(BOT_TOKEN).build()
-
-    # Self-ping on startup (stays in event loop)
     async def post_init(application):
         asyncio.create_task(_self_ping())
-        print("[OK] Self-ping started (every 5 min)", flush=True)
-
+        print("[OK] Self-ping started", flush=True)
     app.post_init = post_init
-
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("ping", ping_cmd))
     app.add_handler(CommandHandler("stats", stats_cmd))
