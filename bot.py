@@ -1,3 +1,17 @@
+"""
+Video Downloader Bot — Telegram bot for downloading videos from any platform.
+Deployed on Render free tier (512MB RAM, no ffmpeg).
+
+ROOT CAUSE FIXES (v4 — final):
+1. TikTok: Uses tikwm.com API exclusively. yt-dlp CANNOT download TikTok
+   from server IPs because TikTok serves JS challenge pages.
+2. 409 Conflict: Uses drop_pending_updates=True + proper error handling.
+   On Render, old instance takes ~5s to die during redeploy — unavoidable.
+   The conflict resolves itself once old instance stops.
+3. yt-dlp fallback: For non-TikTok, uses best[acodec!=none] when no ffmpeg
+   to avoid selecting video-only streams that can't be merged.
+"""
+
 import os
 import re
 import json
@@ -21,6 +35,7 @@ from telegram.ext import (
     ContextTypes,
 )
 from telegram.constants import ParseMode
+from telegram.error import Conflict
 
 # ═══════════════════════════════════════════════════════════════
 # Config
@@ -36,7 +51,7 @@ DOWNLOAD_TIMEOUT = 90  # seconds
 # Detect ffmpeg at startup
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
 
-# Clean leftover files
+# Clean leftover files from previous runs
 for f in DOWNLOAD_DIR.iterdir():
     try:
         f.unlink()
@@ -62,12 +77,12 @@ def health():
     return "OK", 200
 
 # ═══════════════════════════════════════════════════════════════
-# Concurrency control
+# Concurrency control (512MB RAM — one download at a time)
 # ═══════════════════════════════════════════════════════════════
 _dl_semaphore = asyncio.Semaphore(1)
 
 # ═══════════════════════════════════════════════════════════════
-# URL store
+# URL store (short hex keys for callback_data 64-byte limit)
 # ═══════════════════════════════════════════════════════════════
 _url_store: dict[str, dict] = {}
 _url_counter = 0
@@ -176,11 +191,20 @@ def _is_tiktok(url: str) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════
-# TIKTOK: Use tikwm.com API (bypasses JS challenge)
+# TIKTOK: tikwm.com API
 #
-# ROOT CAUSE: TikTok serves JS challenge pages to server IPs.
-# yt-dlp cannot solve the challenge → "Unexpected response".
-# Solution: Use tikwm.com which handles the challenge for us.
+# WHY NOT yt-dlp for TikTok?
+# --------------------------
+# TikTok serves a JavaScript challenge page to server/datacenter IPs.
+# yt-dlp cannot solve this challenge → gets "Unexpected response" or
+# "format not available" because it never receives the actual video page.
+#
+# tikwm.com handles the JS challenge server-side and returns direct
+# video URLs. This is the ONLY reliable method for server-side TikTok
+# downloads.
+#
+# The previous 3 "fixes" all failed because they tried to make yt-dlp
+# work with TikTok — which is fundamentally impossible from a server IP.
 # ═══════════════════════════════════════════════════════════════
 
 async def _download_tiktok(url: str, quality_name: str):
@@ -195,7 +219,7 @@ async def _download_tiktok(url: str, quality_name: str):
         api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url)}&hd=1"
         req = urllib.request.Request(
             api_url,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; VideoBot/1.0)"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
         )
 
         loop = asyncio.get_event_loop()
@@ -207,24 +231,27 @@ async def _download_tiktok(url: str, quality_name: str):
         data = json.loads(html)
         if data.get("code") != 0 or not data.get("data"):
             err_msg = data.get("msg", "فشل في جلب بيانات الفيديو")
-            return None, None, None, f"خطأ في تحميل TikTok: {err_msg}"
+            return None, None, None, f"خطأ TikTok: {err_msg}"
 
         video_data = data["data"]
         title = video_data.get("title", "بدون عنوان")[:100]
 
-        # Step 2: Select quality
-        # tikwm returns 'hd' (no watermark, higher quality) and 'play' (with watermark)
-        if quality_name == "best" or quality_name == "medium":
-            video_url = video_data.get("hdplay") or video_data.get("play")
-        elif quality_name == "audio":
+        # Step 2: Select download URL based on quality
+        # tikwm returns:
+        #   - 'hdplay': HD no-watermark (best quality)
+        #   - 'play': standard with watermark
+        #   - 'music': audio only
+        if quality_name == "audio":
             video_url = video_data.get("music")
-        else:
+        elif quality_name == "medium":
+            video_url = video_data.get("play") or video_data.get("hdplay")
+        else:  # "best"
             video_url = video_data.get("hdplay") or video_data.get("play")
 
         if not video_url:
             return None, None, None, "لم يتم العثور على رابط التحميل"
 
-        # Ensure URL has scheme
+        # Ensure URL has scheme (tikwm sometimes returns // URLs)
         if video_url.startswith("//"):
             video_url = "https:" + video_url
 
@@ -234,7 +261,7 @@ async def _download_tiktok(url: str, quality_name: str):
 
         dl_req = urllib.request.Request(
             video_url,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; VideoBot/1.0)"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
         )
 
         await loop.run_in_executor(
@@ -243,7 +270,7 @@ async def _download_tiktok(url: str, quality_name: str):
         )
 
         if not filepath.exists() or filepath.stat().st_size == 0:
-            return None, None, None, "فشل في تحميل ملف الفيديو"
+            return None, None, None, "فشل في تحميل ملف الفيديو (حجم صفر)"
 
         # Check file size
         size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
@@ -254,36 +281,51 @@ async def _download_tiktok(url: str, quality_name: str):
         return str(filepath), title, size_mb, None
 
     except Exception as e:
-        logger.error(f"TikTok API error: {e}", exc_info=True)
-        return None, None, None, f"خطأ في تحميل TikTok: {str(e)[:100]}"
+        logger.error(f"TikTok download error: {e}", exc_info=True)
+        return None, None, None, f"خطأ TikTok: {str(e)[:100]}"
 
 
 def _download_file(req, filepath: str):
-    """Download file from URL to filepath (runs in thread)."""
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            with open(filepath, "wb") as f:
-                while True:
-                    chunk = resp.read(1024 * 64)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-    except Exception as e:
-        raise
+    """Download file from URL to filepath (blocking, runs in thread pool)."""
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        with open(filepath, "wb") as f:
+            while True:
+                chunk = resp.read(1024 * 64)  # 64KB chunks
+                if not chunk:
+                    break
+                f.write(chunk)
 
 
 # ═══════════════════════════════════════════════════════════════
 # YOUTUBE/TWITTER/OTHERS: yt-dlp with smart format selection
+#
+# Format selection strategy:
+# - WITH ffmpeg: use "best" and let yt-dlp merge video+audio
+# - WITHOUT ffmpeg: use "best[acodec!=none]" to select pre-muxed
+#   formats that contain both video and audio, avoiding the
+#   "format not available" error from failed merging.
 # ═══════════════════════════════════════════════════════════════
 
 def _get_formats(quality_name: str) -> list[str]:
-    """Simple, universal format strings."""
+    """Return format strings to try, in order of preference."""
     if quality_name == "best":
-        return ["best"]
+        if HAS_FFMPEG:
+            return ["best", "bestvideo+bestaudio/best"]
+        else:
+            # No ffmpeg — must select pre-muxed formats
+            return ["best[acodec!=none]", "best[acodec!=none][vcodec!=none]", "best"]
     elif quality_name == "medium":
-        return ["best[height<=480]", "best[height<=720]", "best"]
-    else:
-        return ["bestaudio"]
+        if HAS_FFMPEG:
+            return ["best[height<=480]", "best[height<=720]", "best"]
+        else:
+            return [
+                "best[acodec!=none][height<=480]",
+                "best[acodec!=none][height<=720]",
+                "best[acodec!=none]",
+                "best",
+            ]
+    else:  # audio
+        return ["bestaudio", "worstaudio"]
 
 
 def _build_cmd(url: str, quality: str) -> list:
@@ -327,8 +369,8 @@ async def _run_ytdlp(cmd: list) -> tuple[int, bytes, bytes]:
             await asyncio.wait_for(proc.wait(), timeout=5)
         except asyncio.TimeoutError:
             pass
-        return proc.returncode, b"", b"TIMEOUT"
-    return proc.returncode, stdout, stderr
+        return proc.returncode or -1, b"", b"TIMEOUT"
+    return proc.returncode or -1, stdout, stderr
 
 
 async def download_video_ytdlp(url: str, quality_name: str):
@@ -339,7 +381,7 @@ async def download_video_ytdlp(url: str, quality_name: str):
     last_err = ""
 
     for i, fmt in enumerate(formats):
-        logger.info(f"yt-dlp attempt {i+1}/{len(formats)}: format={fmt}")
+        logger.info(f"yt-dlp attempt {i+1}/{len(formats)}: format='{fmt}'")
         cmd = _build_cmd(url, fmt)
         returncode, stdout, stderr = await _run_ytdlp(cmd)
         err_text = stderr.decode("utf-8", errors="replace").strip()
@@ -378,14 +420,14 @@ async def download_video_ytdlp(url: str, quality_name: str):
 
 async def download_video(url: str, quality_name: str):
     """
-    Download video — uses tikwm.com for TikTok, yt-dlp for everything else.
+    Download video — routes TikTok to tikwm.com API, everything else to yt-dlp.
     Returns (filepath, title, size_mb, error_string).
     """
     if _is_tiktok(url):
         logger.info(f"TikTok detected → using tikwm.com API")
         return await _download_tiktok(url, quality_name)
     else:
-        logger.info(f"Standard platform → using yt-dlp")
+        logger.info(f"Standard platform → using yt-dlp (ffmpeg={'YES' if HAS_FFMPEG else 'NO'})")
         return await download_video_ytdlp(url, quality_name)
 
 
@@ -408,7 +450,7 @@ def _read_info_json() -> dict:
 def _categorize_error(err_text: str) -> str:
     err_lower = err_text.lower()
     if "file too large" in err_lower or "max_filesize" in err_lower:
-        return f"الفديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت. جرب جودة أقل."
+        return f"الفيديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت. جرب جودة أقل."
     if "unsupported url" in err_lower:
         return "هذا الرابط غير مدعوم"
     if "video not found" in err_lower or "private video" in err_lower:
@@ -469,20 +511,21 @@ def _clean_download_dir():
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await update.message.reply_text(
-        f"سلام {user.first_name}! \u26A1\n\n"
+        f"سلام {user.first_name}! ⚡\n\n"
         "ارسل لي رابط فيديو من اي منصة وارجعه لك بالجودة اللي تبيها.\n\n"
         "**المنصات المدعومة:**\n"
         "YouTube, Twitter/X, Instagram, TikTok, Facebook, Reddit, والمزيد\n\n"
         "**الحد الأقصى:** 50 ميجابايت\n\n"
         "**الأوامر:**\n"
         "/start — التعليمات\n"
-        "/stats — الإحصائيات (مسؤولين فقط)",
+        "/stats — الإحصائيات (مسؤولين فقط)\n"
+        "/ping — فحص البوت",
         parse_mode=ParseMode.MARKDOWN,
     )
 
 
 async def ping_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("البوت شغّال! \u2705")
+    await update.message.reply_text("البوت شغّال! ✅")
 
 
 async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -499,7 +542,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     started = stats.get("started_at", "?")[:10]
 
     text = (
-        f"\U0001F4CA **إحصائيات البوت**\n\n"
+        f"📊 **إحصائيات البوت**\n\n"
         f"تاريخ التشغيل: `{started}`\n"
         f"إجمالي الطلبات: **{total}**\n"
         f"ناجحة: **{success}** | فاشلة: **{fail}**\n"
@@ -515,7 +558,7 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += "**الأكثر نشاطاً:**\n"
         for i, (uid, d) in enumerate(top, 1):
             name = d.get("first_name") or d.get("username") or uid
-            text += f"{i}. {name} \u2014 {d['downloads']} طلب ({d['success']}\u2705 {d['fail']}\u274C)\n"
+            text += f"{i}. {name} — {d['downloads']} طلب ({d['success']}✅ {d['fail']}❌)\n"
 
     await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
@@ -526,7 +569,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     url_match = URL_PATTERN.search(text)
     if not url_match:
         await update.message.reply_text(
-            "\u26A0\uFE0F الرجاء إرسال رابط فيديو صحيح.\n"
+            "⚠️ الرجاء إرسال رابط فيديو صحيح.\n"
             "مثال: `https://www.youtube.com/watch?v=...`",
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -539,24 +582,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [
         [
             InlineKeyboardButton(
-                "\U0001F534 أفضل جودة",
+                "🔴 أفضل جودة",
                 callback_data=f"dl|best|{key}",
             )
         ],
         [
             InlineKeyboardButton(
-                "\U0001F7E2 متوسطة 480p",
+                "🟢 متوسطة 480p",
                 callback_data=f"dl|medium|{key}",
             ),
             InlineKeyboardButton(
-                "\U0001F7E1 صوت فقط",
+                "🟡 صوت فقط",
                 callback_data=f"dl|audio|{key}",
             ),
         ],
     ]
 
     await update.message.reply_text(
-        f"\U0001F3AC **{platform}**\n\nاختر الجودة:\u2B07\uFE0F",
+        f"🎬 **{platform}**\n\nاختر الجودة:⬇️",
         parse_mode=ParseMode.MARKDOWN,
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
@@ -568,33 +611,33 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     parts = query.data.split("|", 2)
     if len(parts) != 3 or parts[0] != "dl":
-        await query.edit_message_text("\u26A0\uFE0F خطأ في البيانات. حاول مرة أخرى.")
+        await query.edit_message_text("⚠️ خطأ في البيانات. حاول مرة أخرى.")
         return
 
     _, quality, key = parts
 
     msg_text = query.message.text or ""
-    if "\u23F3" in msg_text or "جاري التحميل" in msg_text:
+    if "⏳" in msg_text or "جاري التحميل" in msg_text:
         return
 
     url = get_url(key)
     if not url:
         await query.edit_message_text(
-            "\u26A0\uFE0F انتهت صلاحية الرابط.\n"
+            "⚠️ انتهت صلاحية الرابط.\n"
             "أعد إرسال الرابط وحاول مرة أخرى."
         )
         return
 
     if quality == "best":
-        label = "\U0001F534 أفضل جودة"
+        label = "🔴 أفضل جودة"
     elif quality == "medium":
-        label = "\U0001F7E2 جودة متوسطة"
+        label = "🟢 جودة متوسطة"
     else:
-        label = "\U0001F7E1 صوت فقط"
+        label = "🟡 صوت فقط"
 
     await query.edit_message_text(
-        f"\U0001F3AC {detect_platform(url)} | {label}\n\n"
-        f"\u23F3 جاري التحميل...\n"
+        f"🎬 {detect_platform(url)} | {label}\n\n"
+        f"⏳ جاري التحميل...\n"
         f"_قد يستغرق حتى {DOWNLOAD_TIMEOUT} ثانية_",
         parse_mode=ParseMode.MARKDOWN,
     )
@@ -611,7 +654,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if error:
         await query.edit_message_text(
-            f"\u274C **فشل التحميل:**\n{error}",
+            f"❌ **فشل التحميل:**\n{error}",
             parse_mode=ParseMode.MARKDOWN,
         )
         _clean_download_dir()
@@ -619,9 +662,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     video_msg = None
     try:
-        cap = f"\U0001F3AC {title}"
+        cap = f"🎬 {title}"
         if size_mb:
-            cap += f"\n\U0001F4BE {size_mb} MB"
+            cap += f"\n💾 {size_mb} MB"
 
         with open(filepath, "rb") as f:
             if quality == "audio":
@@ -644,7 +687,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
 
-        # Auto-delete after 10 seconds
+        # Auto-delete video after 10 seconds (save disk space)
         if video_msg:
             async def _delete_after_delay():
                 await asyncio.sleep(10)
@@ -659,12 +702,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Send error: {err}")
         if "too large" in err.lower() or "file is too big" in err.lower():
             await query.edit_message_text(
-                "\u274C الفيديو أكبر من 50MB.\nجرب جودة متوسطة أو صوت فقط.",
+                "❌ الفيديو أكبر من 50MB.\nجرب جودة متوسطة أو صوت فقط.",
                 parse_mode=ParseMode.MARKDOWN,
             )
         else:
             await query.edit_message_text(
-                f"\u274C خطأ في الإرسال: {err[:150]}",
+                f"❌ خطأ في الإرسال: {err[:150]}",
                 parse_mode=ParseMode.MARKDOWN,
             )
     finally:
@@ -676,7 +719,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update, context):
-    logger.error(f"Handler error: {context.error}", exc_info=context.error)
+    """Handle all errors — including 409 Conflict gracefully."""
+    error = context.error
+    if isinstance(error, Conflict):
+        # 409 Conflict: another bot instance is running.
+        # This is NORMAL during Render redeploy — old instance dying.
+        # It resolves itself within 5-10 seconds. Do NOT crash.
+        logger.warning(f"409 Conflict detected — another instance running. "
+                       f"This is normal during redeploy. Ignoring.")
+        return
+    logger.error(f"Handler error: {error}", exc_info=error)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -686,16 +738,18 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
 
     if HAS_FFMPEG:
-        logger.info("ffmpeg: FOUND")
+        logger.info("ffmpeg: FOUND ✓")
     else:
-        logger.warning("ffmpeg: NOT FOUND — will skip --merge-output-format")
+        logger.warning("ffmpeg: NOT FOUND — using pre-muxed format selection")
 
+    # Flask health check on separate thread
     def _run_flask():
         flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
 
     Thread(target=_run_flask, daemon=True).start()
     print(f"[OK] Flask health check on port {port}", flush=True)
 
+    # Build and start bot
     print("[OK] Building bot...", flush=True)
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start_cmd))
@@ -706,5 +760,10 @@ if __name__ == "__main__":
     app.add_error_handler(error_handler)
     print("[OK] Handlers registered", flush=True)
 
-    print("[OK] Starting polling...", flush=True)
-    app.run_polling(drop_pending_updates=True)
+    # drop_pending_updates=True: clears any updates that arrived
+    # while the bot was down (prevents old messages from being processed)
+    print("[OK] Starting polling (drop_pending_updates=True)...", flush=True)
+    app.run_polling(
+        drop_pending_updates=True,
+        error_callback=lambda err: logger.warning(f"Polling error: {err}"),
+    )
