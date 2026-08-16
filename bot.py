@@ -272,16 +272,28 @@ async def download_video(url: str, quality: str, fallback_fmt: str | None = None
     return filepath, title, filesize_mb, None
 
 
-async def download_video_safe(url: str, quality: str):
+async def download_video_safe(url: str, quality_name: str):
     """Wrapper with automatic fallback for format errors."""
-    # Map to universal fallback formats
-    fallback_map = {
-        "best": "best",
-        "medium": "best[height<=480]/best",
-        "audio": "bestaudio",
-    }
-    fallback = fallback_map.get(quality)
-    return await download_video(url, quality, fallback_fmt=fallback)
+    if quality_name == "best":
+        primary = (
+            "best[filesize<50M][ext=mp4]"
+            "/best[filesize<50M]"
+            "/best[ext=mp4]"
+            "/best"
+        )
+        fallback = "best"
+    elif quality_name == "medium":
+        primary = (
+            "best[height<=480][ext=mp4]"
+            "/best[height<=480]"
+            "/best[height<=720][ext=mp4]"
+            "/best[height<=720]"
+        )
+        fallback = "best[height<=480]/best"
+    else:  # audio
+        primary = "bestaudio[ext=m4a]/bestaudio"
+        fallback = "bestaudio"
+    return await download_video(url, primary, fallback_fmt=fallback)
 
 
 def _read_info_json() -> dict:
@@ -496,25 +508,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Map quality to yt-dlp format string
+    # Quality label (format selection is handled inside download_video_safe)
     if quality == "best":
-        fmt = (
-            "best[filesize<50M][ext=mp4]"
-            "/best[filesize<50M]"
-            "/best[ext=mp4]"
-            "/best"
-        )
         label = "\U0001F534 أفضل جودة"
     elif quality == "medium":
-        fmt = (
-            "best[height<=480][ext=mp4]"
-            "/best[height<=480]"
-            "/best[height<=720][ext=mp4]"
-            "/best[height<=720]"
-        )
         label = "\U0001F7E2 جودة متوسطة"
-    else:  # audio
-        fmt = "bestaudio[ext=m4a]/bestaudio"
+    else:
         label = "\U0001F7E1 صوت فقط"
 
     # Show loading message (removes inline keyboard, prevents further clicks)
@@ -527,7 +526,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Download with semaphore (max 1 concurrent download)
     async with _dl_semaphore:
-        filepath, title, size_mb, error = await download_video_safe(url, fmt)
+        filepath, title, size_mb, error = await download_video_safe(url, quality)
 
     # Record stats
     record_usage(
