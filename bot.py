@@ -10,6 +10,8 @@ ROOT CAUSE FIXES (v4 — final):
    The conflict resolves itself once old instance stops.
 3. yt-dlp fallback: For non-TikTok, uses best[acodec!=none] when no ffmpeg
    to avoid selecting video-only streams that can't be merged.
+4. Audio: Uses static-ffmpeg + yt-dlp post-processing to convert any audio
+   download to real MP3 (best quality, V0).
 """
 
 import os
@@ -23,6 +25,12 @@ import urllib.request
 import urllib.parse
 from pathlib import Path
 from threading import Thread
+
+import static_ffmpeg
+
+# Add static_ffmpeg binaries to PATH BEFORE detecting ffmpeg
+# This ensures ffmpeg is available even on systems without it installed
+static_ffmpeg.add_paths()
 
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -48,8 +56,9 @@ DOWNLOAD_DIR.mkdir(exist_ok=True)
 MAX_FILE_SIZE_MB = 50
 DOWNLOAD_TIMEOUT = 90  # seconds
 
-# Detect ffmpeg at startup
+# Detect ffmpeg at startup (after static_ffmpeg.add_paths())
 HAS_FFMPEG = shutil.which("ffmpeg") is not None
+print(f"[OK] static_ffmpeg paths added, ffmpeg={'FOUND' if HAS_FFMPEG else 'NOT FOUND'}", flush=True)
 
 # Clean leftover files from previous runs
 for f in DOWNLOAD_DIR.iterdir():
@@ -241,7 +250,8 @@ async def _download_tiktok(url: str, quality_name: str):
         #   - 'hdplay': HD no-watermark (best quality)
         #   - 'play': standard with watermark
         #   - 'music': audio only
-        if quality_name == "audio":
+        is_audio = quality_name == "audio"
+        if is_audio:
             video_url = video_data.get("music")
         elif quality_name == "medium":
             video_url = video_data.get("play") or video_data.get("hdplay")
@@ -255,8 +265,9 @@ async def _download_tiktok(url: str, quality_name: str):
         if video_url.startswith("//"):
             video_url = "https:" + video_url
 
-        # Step 3: Download the video file
-        filename = f"tiktok_{int(time.time())}.mp4"
+        # Step 3: Download the file (.mp3 for audio, .mp4 for video)
+        ext = "mp3" if is_audio else "mp4"
+        filename = f"tiktok_{int(time.time())}.{ext}"
         filepath = DOWNLOAD_DIR / filename
 
         dl_req = urllib.request.Request(
@@ -328,7 +339,7 @@ def _get_formats(quality_name: str) -> list[str]:
         return ["bestaudio", "worstaudio"]
 
 
-def _build_cmd(url: str, quality: str) -> list:
+def _build_cmd(url: str, quality: str, quality_name: str = "best") -> list:
     output_template = str(DOWNLOAD_DIR / "%(id)s.%(ext)s")
     cmd = [
         "yt-dlp",
@@ -343,7 +354,14 @@ def _build_cmd(url: str, quality: str) -> list:
         "--http-chunk-size", "10485760",
         "--write-info-json",
     ]
-    if HAS_FFMPEG and "audio" not in quality:
+    # Audio mode: extract audio and convert to MP3 (best quality V0)
+    if quality_name == "audio":
+        cmd.extend([
+            "-x",
+            "--audio-format", "mp3",
+            "--audio-quality", "0",  # 0 = best V0 (~245kbps)
+        ])
+    elif HAS_FFMPEG:
         cmd.extend(["--merge-output-format", "mp4"])
     cmd.append(url)
     return cmd
@@ -382,7 +400,7 @@ async def download_video_ytdlp(url: str, quality_name: str):
 
     for i, fmt in enumerate(formats):
         logger.info(f"yt-dlp attempt {i+1}/{len(formats)}: format='{fmt}'")
-        cmd = _build_cmd(url, fmt)
+        cmd = _build_cmd(url, fmt, quality_name)
         returncode, stdout, stderr = await _run_ytdlp(cmd)
         err_text = stderr.decode("utf-8", errors="replace").strip()
         last_err = err_text
@@ -763,7 +781,4 @@ if __name__ == "__main__":
     # drop_pending_updates=True: clears any updates that arrived
     # while the bot was down (prevents old messages from being processed)
     print("[OK] Starting polling (drop_pending_updates=True)...", flush=True)
-    app.run_polling(
-        drop_pending_updates=True,
-        error_callback=lambda err: logger.warning(f"Polling error: {err}"),
-    )
+    app.run_polling(drop_pending_updates=True)
