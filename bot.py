@@ -203,7 +203,7 @@ def _is_tiktok(url: str) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════
-# TIKTOK: tikwm.com API
+# TIKTOK: Multi-source download with fallback
 #
 # WHY NOT yt-dlp for TikTok?
 # --------------------------
@@ -211,92 +211,183 @@ def _is_tiktok(url: str) -> bool:
 # yt-dlp cannot solve this challenge → gets "Unexpected response" or
 # "format not available" because it never receives the actual video page.
 #
-# tikwm.com handles the JS challenge server-side and returns direct
-# video URLs. This is the ONLY reliable method for server-side TikTok
-# downloads.
-#
-# The previous 3 "fixes" all failed because they tried to make yt-dlp
-# work with TikTok — which is fundamentally impossible from a server IP.
+# Strategy: Try multiple TikTok API services in order:
+#   1. tikwm.com — fastest, but sometimes returns 403 on CDN download
+#   2. tiklydown.eu.org — alternative API
+#   3. yt-dlp — last resort (may fail on server IPs)
 # ═══════════════════════════════════════════════════════════════
+
+_BOT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+}
+
+
+async def _http_get_json(api_url: str, headers: dict = None, timeout: int = 20) -> dict:
+    """Make HTTP GET and parse JSON response. Returns dict or raises."""
+    req = urllib.request.Request(api_url, headers=headers or _BOT_HEADERS)
+    loop = asyncio.get_event_loop()
+    raw = await loop.run_in_executor(
+        None,
+        lambda: urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8")
+    )
+    return json.loads(raw)
+
+
+async def _download_tiktok_tikwm(url: str, quality_name: str):
+    """Source 1: tikwm.com API."""
+    _clean_download_dir()
+
+    is_audio = quality_name == "audio"
+
+    # Step 1: Get video info
+    api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url)}&hd=1"
+    data = await _http_get_json(api_url)
+
+    if data.get("code") != 0 or not data.get("data"):
+        err_msg = data.get("msg", "فشل في جلب بيانات الفيديو")
+        return None, None, None, f"tikwm: {err_msg}"
+
+    video_data = data["data"]
+    title = video_data.get("title", "بدون عنوان")[:100]
+
+    # Step 2: Select URL
+    if is_audio:
+        video_url = video_data.get("music")
+    elif quality_name == "medium":
+        video_url = video_data.get("play") or video_data.get("hdplay")
+    else:
+        video_url = video_data.get("hdplay") or video_data.get("play")
+
+    if not video_url:
+        return None, None, None, "tikwm: لم يتم العثور على رابط التحميل"
+
+    if video_url.startswith("//"):
+        video_url = "https:" + video_url
+
+    # Step 3: Download with proper Referer header (403 fix)
+    ext = "mp3" if is_audio else "mp4"
+    filename = f"tiktok_{int(time.time())}.{ext}"
+    filepath = DOWNLOAD_DIR / filename
+
+    dl_headers = {**_BOT_HEADERS, "Referer": "https://www.tikwm.com/"}
+    dl_req = urllib.request.Request(video_url, headers=dl_headers)
+
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, lambda: _download_file(dl_req, str(filepath)))
+
+    if not filepath.exists() or filepath.stat().st_size == 0:
+        filepath.unlink(missing_ok=True)
+        return None, None, None, "tikwm: فشل تحميل الملف (حجم صفر)"
+
+    size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
+    if size_mb > MAX_FILE_SIZE_MB:
+        filepath.unlink(missing_ok=True)
+        return None, None, None, f"tikwm: الفيديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت"
+
+    return str(filepath), title, size_mb, None
+
+
+async def _download_tiktok_tiklydown(url: str, quality_name: str):
+    """Source 2: tiklydown.eu.org API."""
+    _clean_download_dir()
+
+    is_audio = quality_name == "audio"
+
+    api_url = f"https://api.tiklydown.eu.org/api/download?url={urllib.parse.quote(url)}"
+    try:
+        data = await _http_get_json(api_url)
+    except Exception as e:
+        return None, None, None, f"tiklydown: فشل الاتصال بالخادم ({str(e)[:50]})"
+
+    if not data.get("status"):
+        return None, None, None, f"tiklydown: {data.get('msg', 'فشل في جلب البيانات')}"
+
+    result = data.get("data", {})
+    title = result.get("title", "بدون عنوان")[:100]
+
+    # Select URL based on quality
+    video_url = None
+    if is_audio:
+        video_url = result.get("music")
+    else:
+        # tiklydown returns 'video' list with different qualities
+        videos = result.get("video", [])
+        if videos:
+            # Pick HD if available, else first
+            for v in videos:
+                if "hd" in v.get("quality", "").lower() or quality_name == "best":
+                    video_url = v.get("url")
+                    break
+            if not video_url and videos:
+                video_url = videos[0].get("url")
+
+    if not video_url:
+        # Fallback: use the main download link
+        video_url = result.get("download")
+
+    if not video_url:
+        return None, None, None, "tiklydown: لم يتم العثور على رابط التحميل"
+
+    # Download
+    ext = "mp3" if is_audio else "mp4"
+    filename = f"tiktok_{int(time.time())}.{ext}"
+    filepath = DOWNLOAD_DIR / filename
+
+    dl_headers = {**_BOT_HEADERS, "Referer": "https://tiklydown.eu.org/"}
+    dl_req = urllib.request.Request(video_url, headers=dl_headers)
+
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, lambda: _download_file(dl_req, str(filepath)))
+
+    if not filepath.exists() or filepath.stat().st_size == 0:
+        filepath.unlink(missing_ok=True)
+        return None, None, None, "tiklydown: فشل تحميل الملف (حجم صفر)"
+
+    size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
+    if size_mb > MAX_FILE_SIZE_MB:
+        filepath.unlink(missing_ok=True)
+        return None, None, None, f"tiklydown: الفيديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت"
+
+    return str(filepath), title, size_mb, None
+
 
 async def _download_tiktok(url: str, quality_name: str):
     """
-    Download TikTok via tikwm.com API.
+    Download TikTok with multi-source fallback.
+    Tries: tikwm → tiklydown → yt-dlp
     Returns (filepath, title, size_mb, error_string).
     """
-    _clean_download_dir()
+    errors = []
 
-    try:
-        # Step 1: Get video info from tikwm API
-        api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url)}&hd=1"
-        req = urllib.request.Request(
-            api_url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-        )
+    # Source 1: tikwm
+    logger.info("TikTok: trying tikwm.com...")
+    fp, title, size, err = await _download_tiktok_tikwm(url, quality_name)
+    if fp:
+        return fp, title, size, None
+    errors.append(err)
+    logger.warning(f"TikTok tikwm failed: {err}")
 
-        loop = asyncio.get_event_loop()
-        html = await loop.run_in_executor(
-            None,
-            lambda: urllib.request.urlopen(req, timeout=20).read().decode("utf-8")
-        )
+    # Source 2: tiklydown
+    logger.info("TikTok: trying tiklydown.eu.org...")
+    fp, title, size, err = await _download_tiktok_tiklydown(url, quality_name)
+    if fp:
+        return fp, title, size, None
+    errors.append(err)
+    logger.warning(f"TikTok tiklydown failed: {err}")
 
-        data = json.loads(html)
-        if data.get("code") != 0 or not data.get("data"):
-            err_msg = data.get("msg", "فشل في جلب بيانات الفيديو")
-            return None, None, None, f"خطأ TikTok: {err_msg}"
+    # Source 3: yt-dlp (last resort)
+    logger.info("TikTok: trying yt-dlp as last resort...")
+    fp, title, size, err = await download_video_ytdlp(url, quality_name)
+    if fp:
+        return fp, title, size, None
+    errors.append(err)
+    logger.warning(f"TikTok yt-dlp failed: {err}")
 
-        video_data = data["data"]
-        title = video_data.get("title", "بدون عنوان")[:100]
-
-        # Step 2: Select download URL based on quality
-        # tikwm returns:
-        #   - 'hdplay': HD no-watermark (best quality)
-        #   - 'play': standard with watermark
-        #   - 'music': audio only
-        is_audio = quality_name == "audio"
-        if is_audio:
-            video_url = video_data.get("music")
-        elif quality_name == "medium":
-            video_url = video_data.get("play") or video_data.get("hdplay")
-        else:  # "best"
-            video_url = video_data.get("hdplay") or video_data.get("play")
-
-        if not video_url:
-            return None, None, None, "لم يتم العثور على رابط التحميل"
-
-        # Ensure URL has scheme (tikwm sometimes returns // URLs)
-        if video_url.startswith("//"):
-            video_url = "https:" + video_url
-
-        # Step 3: Download the file (.mp3 for audio, .mp4 for video)
-        ext = "mp3" if is_audio else "mp4"
-        filename = f"tiktok_{int(time.time())}.{ext}"
-        filepath = DOWNLOAD_DIR / filename
-
-        dl_req = urllib.request.Request(
-            video_url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-        )
-
-        await loop.run_in_executor(
-            None,
-            lambda: _download_file(dl_req, str(filepath))
-        )
-
-        if not filepath.exists() or filepath.stat().st_size == 0:
-            return None, None, None, "فشل في تحميل ملف الفيديو (حجم صفر)"
-
-        # Check file size
-        size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
-        if size_mb > MAX_FILE_SIZE_MB:
-            filepath.unlink(missing_ok=True)
-            return None, None, None, f"الفيديو أكبر من {MAX_FILE_SIZE_MB} ميجابايت"
-
-        return str(filepath), title, size_mb, None
-
-    except Exception as e:
-        logger.error(f"TikTok download error: {e}", exc_info=True)
-        return None, None, None, f"خطأ TikTok: {str(e)[:100]}"
+    # All sources failed
+    error_summary = " | ".join(e for e in errors if e)
+    return None, None, None, f"فشل تحميل TikTok (تم تجربة 3 مصادر):\n{error_summary[:200]}"
 
 
 def _download_file(req, filepath: str):
