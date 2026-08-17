@@ -277,6 +277,9 @@ async def _download_tiktok_ytdlp(url: str, quality_name: str):
 
     returncode, stdout, stderr = await _run_ytdlp(cmd)
     err_text = stderr.decode("utf-8", errors="replace").strip()
+    out_text = stdout.decode("utf-8", errors="replace").strip()
+
+    logger.info(f"TikTok yt-dlp: returncode={returncode}, stderr={err_text[:200]}, stdout={out_text[:200]}")
 
     if returncode == 0:
         info = _read_info_json()
@@ -288,16 +291,20 @@ async def _download_tiktok_ytdlp(url: str, quality_name: str):
             return filepath, title, size_mb, None
         return None, None, None, "yt-dlp: الملف لم يتم حفظه"
 
-    logger.warning(f"TikTok yt-dlp failed: {err_text[:200]}")
-    return None, None, None, f"yt-dlp: {_categorize_error(err_text)[:100]}"
+    # Show actual error for debugging
+    actual_err = err_text or out_text or f"returncode={returncode}"
+    logger.warning(f"TikTok yt-dlp failed: {actual_err[:200]}")
+    return None, None, None, f"yt-dlp: {_categorize_error(err_text) if err_text else actual_err[:100]}"
 
 
 async def _download_tiktok_tikwm(url: str, quality_name: str):
-    """Source 2: tikwm.com API."""
+    """Source 2: tikwm.com API (download through tikwm proxy, not TikTok CDN)."""
     _clean_download_dir()
 
     try:
         is_audio = quality_name == "audio"
+
+        # Get video info from API
         api_url = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url)}&hd=1"
         data = await _http_get_json(api_url)
 
@@ -306,33 +313,67 @@ async def _download_tiktok_tikwm(url: str, quality_name: str):
 
         video_data = data["data"]
         title = video_data.get("title", "بدون عنوان")[:100]
+        video_id = video_data.get("id", "")
 
-        if is_audio:
-            video_url = video_data.get("music")
-        elif quality_name == "medium":
-            video_url = video_data.get("play") or video_data.get("hdplay")
-        else:
-            video_url = video_data.get("hdplay") or video_data.get("play")
+        # Download through tikwm proxy (avoids TikTok CDN 403)
+        # tikwm can serve files through their own server
+        if quality_name == "audio" and video_data.get("music"):
+            # For audio, use the music URL
+            video_url = video_data["music"]
+            if video_url.startswith("//"):
+                video_url = "https:" + video_url
+            # Try direct CDN first
+            ext = "mp3"
+            filename = f"tiktok_{int(time.time())}.{ext}"
+            filepath = DOWNLOAD_DIR / filename
+            try:
+                dl_headers = {**_BOT_HEADERS, "Referer": "https://www.tikwm.com/"}
+                dl_req = urllib.request.Request(video_url, headers=dl_headers)
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(None, lambda: _download_file(dl_req, str(filepath)))
+                if filepath.exists() and filepath.stat().st_size > 0:
+                    size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
+                    if size_mb <= MAX_FILE_SIZE_MB:
+                        return str(filepath), title, size_mb, None
+            except Exception:
+                pass
+            filepath.unlink(missing_ok=True)
+            return None, None, None, "tikwm: فشل تحميل الصوت"
 
-        if not video_url:
-            return None, None, None, "tikwm: لا يوجد رابط تحميل"
+        # For video: use tikwm's own download endpoint (proxy)
+        # This downloads through tikwm's server, not TikTok CDN directly
+        download_mode = "hd" if quality_name == "best" else "wm"
+        proxy_url = f"https://www.tikwm.com/video/media/{download_mode}/{video_id}.mp4"
 
-        if video_url.startswith("//"):
-            video_url = "https:" + video_url
-
-        ext = "mp3" if is_audio else "mp4"
+        ext = "mp4"
         filename = f"tiktok_{int(time.time())}.{ext}"
         filepath = DOWNLOAD_DIR / filename
 
         dl_headers = {**_BOT_HEADERS, "Referer": "https://www.tikwm.com/"}
-        dl_req = urllib.request.Request(video_url, headers=dl_headers)
+        dl_req = urllib.request.Request(proxy_url, headers=dl_headers)
 
         loop = asyncio.get_event_loop()
         await loop.run_in_executor(None, lambda: _download_file(dl_req, str(filepath)))
 
         if not filepath.exists() or filepath.stat().st_size == 0:
             filepath.unlink(missing_ok=True)
-            return None, None, None, "tikwm: حجم صفر"
+            # Fallback: try direct CDN URL with hdplay
+            video_url = video_data.get("hdplay") or video_data.get("play")
+            if video_url:
+                if video_url.startswith("//"):
+                    video_url = "https:" + video_url
+                filepath = DOWNLOAD_DIR / f"tiktok_{int(time.time())}.mp4"
+                dl_req2 = urllib.request.Request(video_url, headers=dl_headers)
+                try:
+                    await loop.run_in_executor(None, lambda: _download_file(dl_req2, str(filepath)))
+                except Exception:
+                    pass
+                if filepath.exists() and filepath.stat().st_size > 0:
+                    size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
+                    if size_mb <= MAX_FILE_SIZE_MB:
+                        return str(filepath), title, size_mb, None
+                filepath.unlink(missing_ok=True)
+            return None, None, None, "tikwm: فشل تحميل الفيديو"
 
         size_mb = round(filepath.stat().st_size / (1024 * 1024), 1)
         if size_mb > MAX_FILE_SIZE_MB:
@@ -342,6 +383,7 @@ async def _download_tiktok_tikwm(url: str, quality_name: str):
         return str(filepath), title, size_mb, None
 
     except Exception as e:
+        logger.error(f"tikwm error: {e}", exc_info=True)
         return None, None, None, f"tikwm: {str(e)[:80]}"
 
 
@@ -465,8 +507,8 @@ async def _run_ytdlp(cmd: list) -> tuple[int, bytes, bytes]:
             await asyncio.wait_for(proc.wait(), timeout=5)
         except asyncio.TimeoutError:
             pass
-        return proc.returncode or -1, b"", b"TIMEOUT"
-    return proc.returncode or -1, stdout, stderr
+        return (proc.returncode if proc.returncode is not None else -1), b"", b"TIMEOUT"
+    return (proc.returncode if proc.returncode is not None else -1), stdout, stderr
 
 
 async def download_video_ytdlp(url: str, quality_name: str):
