@@ -26,11 +26,14 @@ import urllib.parse
 from pathlib import Path
 from threading import Thread
 
-import static_ffmpeg
-
 # Add static_ffmpeg binaries to PATH BEFORE detecting ffmpeg
 # This ensures ffmpeg is available even on systems without it installed
-static_ffmpeg.add_paths()
+try:
+    import static_ffmpeg
+    static_ffmpeg.add_paths()
+    print("[OK] static_ffmpeg paths added", flush=True)
+except Exception as e:
+    print(f"[WARN] static_ffmpeg failed (non-critical): {e}", flush=True)
 
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
