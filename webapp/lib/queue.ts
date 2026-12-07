@@ -239,7 +239,7 @@ async function processJob(job: Job) {
 if (!g.__vdSweeper) {
   g.__vdSweeper = setInterval(() => {
     const now = Date.now();
-    // حذف الملفات الجاهزة غير المسلّمة بعد 30 دقيقة
+    // حذف الملفات الجاهزة غير المسلَّمة بعد 30 دقيقة
     try {
       fs.readdirSync(`${WORK_ROOT}/ready`).forEach((f) => {
         const p = `${WORK_ROOT}/ready/${f}`;
