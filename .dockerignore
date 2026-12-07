@@ -1,0 +1,12 @@
+# تسريع بناء Docker — استبعاد كل ما لا تحتاجه الحاوية
+android/
+staging/
+.github/
+webapp/node_modules/
+webapp/.next/
+webapp/README.md
+README.md
+*.apk
+*.zip
+*.md
+.git/

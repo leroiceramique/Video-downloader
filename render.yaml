@@ -1,36 +1,25 @@
 services:
-  # ═══ بوت تيليجرام (النسخة الثانية: محاولات + إعلانات + جودات + MP3) ═══
+  # ═══ خدمة واحدة تجمع كل شيء: بوت تيليجرام + تطبيق الويب SnagLoad ═══
+  # تُبنى من Dockerfile في جذر المستودع — لا حاجة لأي خدمة ثانية
   - type: web
-    name: video-downloader-bot
-    runtime: python
-    buildCommand: pip install -r requirements.txt
-    startCommand: python bot.py
-    envVars:
-      - key: BOT_TOKEN
-        sync: false
-      - key: ADMIN_IDS
-        value: "[]"
-      # رابط المُعلن الحقيقي (اختياري): ضع رابط Adsterra Smart Direct هنا
-      - key: AD_URL
-        value: ""
-      - key: PYTHON_VERSION
-        value: "3.11.6"
-
-  # ═══ تطبيق الويب SnagLoad (حد 500MB + طابور + نظام المحاولات) ═══
-  # صورة Docker تشمل yt-dlp و ffmpeg
-  - type: web
-    name: video-downloader-web
+    name: video-downloader
     runtime: docker
-    rootDir: webapp
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
+      # ─── البوت ───
+      - key: BOT_TOKEN
+        sync: false          # قيمة سرية — أضفها يدوياً في لوحة Render
+      - key: ADMIN_IDS
+        value: "[]"
+      - key: AD_URL
+        value: ""
+      # ─── الويب ───
       - key: DEMO_FALLBACK
         value: "0"
-      # ملف cookies لمنصات تتطلب تحققاً (يوتيوب على IP الخوادم)
       - key: YTDLP_COOKIES_FILE
         value: ""
-      # ─── الإعلانات الحقيقية (عند الربط لاحقاً) ───
+      # ─── الإعلانات (عند الربط لاحقاً) ───
       - key: AD_PROVIDER
         value: ""
       - key: AD_BANNER_KEY
@@ -39,3 +28,6 @@ services:
         value: ""
       - key: AD_POPUNDER_KEY
         value: ""
+      # ─── منفذ فحص Flask الداخلي للبوت (لا يُستخدم خارجياً) ───
+      - key: BOT_INTERNAL_PORT
+        value: "19090"
