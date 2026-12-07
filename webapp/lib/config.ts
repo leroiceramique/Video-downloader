@@ -1,0 +1,56 @@
+// ═══════════════════════════════════════════════════════════════
+// الإعدادات المركزية — كل الأرقام المهمة في مكان واحد
+// عدّل هنا فقط، لا حاجة لتعديل بقية الكود
+// ═══════════════════════════════════════════════════════════════
+
+export const CONFIG = {
+  // حد الحجم الأقصى للملف المحمّل (ميجابايت) — كما طلب المستخدم: 500
+  MAX_FILE_SIZE_MB: 500,
+
+  // نظام المحاولات: محاولة مجانية واحدة كل 24 ساعة لكل جهاز
+  FREE_ATTEMPTS_PER_DAY: 1,
+  ATTEMPT_RESET_HOURS: 24,
+
+  // الإعلان التجريبي: مدة العداد بالثواني
+  AD_DURATION_SEC: 15,
+  // حماية من التلاعب: أقل فاصل زمني بين مكافأتين إعلانيتين لكل جهاز
+  AD_MIN_INTERVAL_SEC: 20,
+  // أقصى عدد مكافآت إعلانية يومياً لكل جهاز
+  AD_DAILY_CAP: 20,
+
+  // مقاومة الضغط: عدد التحميلات المتزامنة + حجم الطابور
+  // ارفع MAX_CONCURRENT_DOWNLOADS على خادم قوي (كل مهمة = عملية yt-dlp)
+  MAX_CONCURRENT_DOWNLOADS: 2,
+  MAX_QUEUE_SIZE: 50,
+
+  // تخزين نتائج التحليل مؤقتاً (نفس الرابط خلال 10 دقائق لا يعاد تحليله)
+  ANALYZE_CACHE_TTL_SEC: 600,
+
+  // حد معدل الطلبات لكل IP — يحمي من الضغط والسكربتات
+  RATE_LIMIT_ANALYZE_PER_MIN: 12,
+  RATE_LIMIT_DOWNLOAD_PER_MIN: 8,
+
+  // مهلة التحميل الواحد
+  DOWNLOAD_TIMEOUT_SEC: 900,
+
+  // الجودات المعروضة للفيديو والصوت
+  VIDEO_HEIGHTS: [1080, 720, 480, 360] as number[],
+  AUDIO_BR: [320, 128] as number[],
+
+  // وضع المعاينة التجريبي (بيئة التطوير فقط — انظر .env.example)
+  DEMO_FALLBACK: process.env.DEMO_FALLBACK === "1",
+
+  // cookies اختيارية لمنصات تتطلب تسجيل دخول (يوتيوب على IP الخوادم)
+  YTDLP_COOKIES_FILE: process.env.YTDLP_COOKIES_FILE || "",
+
+  // ═══ الإعلانات الحقيقية — جاهزة للربط لاحقاً ═══
+  // ضع المفاتيح في .env.local عند التسجيل في Adsterra أو PropellerAds
+  ADS: {
+    PROVIDER: process.env.AD_PROVIDER || "", // 'adsterra' | 'propellerads' | ''
+    BANNER_KEY: process.env.AD_BANNER_KEY || "",
+    SOCIAL_BAR_KEY: process.env.AD_SOCIAL_BAR_KEY || "",
+    POPUNDER_KEY: process.env.AD_POPUNDER_KEY || "",
+  },
+} as const;
+
+export type Config = typeof CONFIG;
