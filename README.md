@@ -1,78 +1,134 @@
-# Video Downloader — بوت + تطبيق ويب + تطبيق أندرويد
+# تطبيق أندرويد — محمّل الفيديو (Kotlin)
 
-منصة لتحميل الحلقات والمقاطع من **جميع المنصات عبر الرابط فقط**:
-🎬 فيديو بأي جودة · 🎧 صوت MP3 — مع **نظام إعلانات ومحاولات** جاهز للإنتاج.
+تطبيق أندرويد أصلي بلغة **Kotlin** و Jetpack Compose يتصل بنفس خادم تطبيق الويب
+(`webapp/`) ويطبّق نفس النموذج التجاري حرفياً:
 
-| المكوّن | المسار | الوصف |
-|---|---|---|
-| 🤖 بوت تيليجرام v2 | `bot.py` | أزرار جودة + MP3 + محاولات + مشاهدة إعلان |
-| 🌐 تطبيق ويب SnagLoad | `webapp/` | واجهة عربية داكنة، حد 500MB، طابور يتحمل الضغط |
-| 📱 تطبيق أندرويد Kotlin | `android/` | Jetpack Compose، يتصل بنفس الخادم، AdMob مكافئ |
+- **محاولة مجانية واحدة كل 24 ساعة لكل جهاز** — معرّف الجهاز يُولَّد محلياً
+  ويُرسل مع كل طلب، والتحقق يتم على الخادم (لا يمكن التلاعب به من التطبيق).
+- **شاهد إعلاناً 15 ثانية ← محاولة إضافية** — إعلان AdMob مكافئ عند توفره،
+  وإلا عدّاد احتياطي داخل التطبيق (نقطة ربط جاهزة لشبكتي Adsterra / PropellerAds).
+- **حماية مطابقة للخادم**: فاصل ≥ 20 ثانية بين مكافأتين + سقف 20 إعلاناً يومياً.
+- **جودات**: MP4 (360p / 480p / 720p / 1080p حسب المتاح) و MP3 (320 / 128 kbps)
+  مع حجم تقديري لكل جودة قبل التحميل.
+- **الحد الأقصى 500 ميجابايت** — مفروض من الخادم (yt-dlp `--max-filesize`).
+- **سجل تحميلات محلي** (Room) يبقى بعد إغلاق التطبيق مع فتح الملف بمشغّل النظام.
+- **وضع داكن/فاتح** تلقائي حسب النظام + خيار يدوي، وواجهة عربية RTL بالكامل.
 
-## نظام المحاولات (في الثلاثة)
+## المتطلبات
 
-- 🎁 **محاولة مجانية واحدة كل 24 ساعة** لكل مستخدم/جهاز
-- 🎬 كل محاولة إضافية تُفتح بـ**مشاهدة إعلان** (15 ثانية)
-- 🛡 حماية من التلاعب: فاصل أدنى بين المكافآت + سقف يومي + تحقق من الخادم
-- ♻️ استرجاع المحاولة تلقائياً عند فشل خارق عن إرادة المستخدم
-- 📢 الإعلان تجريبي الآن وجاهز للربط: Adsterra / PropellerAds / AdMob / Smart Link
+| الأداة | الإصدار |
+| --- | --- |
+| Android Studio | Koala 2024.1 أو أحدث |
+| JDK | 17 |
+| Gradle | 8.6 (يُنزَّل تلقائياً حسب `gradle-wrapper.properties`) |
+| Android SDK | Compile 34 / Min 24 / Target 34 |
 
-## المنصات المدعومة
+> ملاحظة: مجلد `gradle/wrapper/` يحتوي خصائص الإصدار فقط. عند فتح المشروع
+> لأول مرة سيتولى Android Studio تنزيل Gradle 8.6 تلقائياً، أو نفّذ يدوياً:
+> `gradle wrapper --gradle-version 8.6` ثم `./gradlew build`.
 
-YouTube · TikTok · Instagram · Twitter/X · Facebook · Dailymotion ·
-Vimeo · Reddit · Pinterest · Snapchat · SoundCloud — محرك yt-dlp مفتوح المصدر.
+## الإعداد قبل البناء (خطوتان فقط)
 
-## الحدود
+### 1) عنوان الخادم
+افتح `app/build.gradle.kts` وعدّل:
 
-| | البوت | الويب | الأندرويد |
-|---|---|---|---|
-| الحد الأقصى للملف | 50MB (حد Bot API الرسمي من تيليجرام) | **500MB** | 500MB (حسب الخادم) |
-| الجودات | تحت الحد فقط (تُفلتر تلقائياً) | 360p – 1080p | 360p – 1080p |
-| الصوت | MP3 128/320 | MP3 128/320 | MP3 128/320 |
-
-## النشر على Render
-
-`render.yaml` جاهز بخدمتين:
-
-1. **video-downloader-bot** (Python): يضبط `BOT_TOKEN` ثم `python bot.py`.
-2. **video-downloader-web** (Docker): صورة تشمل Node + yt-dlp + ffmpeg،
-   فحص صحة على `/api/health`.
-
-### متغيرات مهمة
-
-- `BOT_TOKEN` — توكن البوت (سر)
-- `ADMIN_IDS` — `["معرفك"]` لإحصائيات المسؤول
-- `AD_URL` — رابط المُعلن الحقيقي في البوت (Adsterra Smart Direct مثلاً)
-- في `webapp`: `AD_PROVIDER`، `AD_BANNER_KEY`... لموضع الإعلان الحقيقي،
-  و `YTDLP_COOKIES_FILE` لمنصات تطلب تحققاً من IP الخوادم (يوتيوب)
-- `DEMO_FALLBACK` — وضع المعاينة التجريبي، اجعله `0` على الإنتاج
-
-## بنية المستودع
-
-```
-├── bot.py            بوت تيليجرام v2 (محاولات + إعلانات + جودات + MP3)
-├── requirements.txt  اعتمادات البوت
-├── render.yaml       خدمتا النشر على Render
-├── webapp/           تطبيق الويب Next.js — انظر webapp/README.md
-│   ├── app/          الواجهة + واجهات API (تحليل، محاولات، إعلان، طابور)
-│   ├── components/   نافذة الإعلان
-│   └── lib/          الإعدادات، الطابور، المحاولات، محرك yt-dlp
-├── android/          تطبيق أندرويد Kotlin — انظر android/README.md
-│   └── app/          Compose + Retrofit + Room + AdMob
-└── staging/          نسخ العمل أثناء التطوير (bot + نشر)
+```kotlin
+buildConfigField("String", "API_BASE_URL", "\"https://your-app.onrender.com\"")
 ```
 
-## ربط الإعلانات الحقيقية
+ضع رابط خدمة الويب بعد نشرها على Render (انظر الجذر `render.yaml`
+و`webapp/README.md`). يمكن تغيير العنوان لاحقاً من داخل التطبيق:
+**الإعدادات ← عنوان الخادم**.
 
-- **البوت**: ضع رابط Smart Direct في متغير `AD_URL` — يظهر زر «زيارة
-  المُعلن» مع عداد المشاهدة.
-- **الويب**: ضع مفاتيح Adsterra في `.env.local` ثم أدرج كود البانر في
-  موضع الإعلان داخل `components/AdModal.tsx`. للأمان المالي امنح
-  المكافأة عبر S2S Postback إلى `POST /api/ad-reward`.
-- **الأندرويد**: وحدة AdMob Rewarded في `android/README.md`، أو WebView
-  لنقطة Adsterra/PropellerAds داخل `AdCountdownDialog.kt`.
+### 2) الإعلانات (AdMob)
+في `app/build.gradle.kts`:
 
-## ملاحظة قانونية
+```kotlin
+// وحدة الإعلان المكافئ — القيمة الحالية وحدة اختبار رسمية من Google
+buildConfigField("String", "ADMOB_REWARDED_ID", "\"ca-app-pub-3940256099942544/5224354917\"")
 
-استخدم المنصة للمحتوى المسموح بتحميله فقط، واحترم حقوق أصحاب المحتوى
-وشروط الخدمة للمنصات.
+// معرّف التطبيق في manifest — استبدله بمعرّفك من console.admob.com
+manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
+```
+
+الأرقام الحالية هي وحدات **اختبار** من Google — تعمل فوراً دون تسجيل.
+عند النشر: أنشئ تطبيقاً في AdMob، فعّل **Rewarded**، ثم استبدل القيمتين.
+
+لربط Adsterra / PropellerAds بدل AdMob (أو إلى جانبه):
+استبدل صندوق «المساحة الإعلانية» في
+`ui/components/AdCountdownDialog.kt` بـ WebView يعرض وحدتك،
+وأضف تحقق الإكمال (S2S Postback) في `/api/ad-reward` على الخادم.
+النقطة موضحة بتعليقات في نفس الملف وفي `webapp/app/api/ad-reward/route.ts`.
+
+## البناء
+
+```bash
+# نسخة تجريبية (Debug)
+./gradlew assembleDebug
+# الناتج: app/build/outputs/apk/debug/app-debug.apk
+
+# نسخة النشر
+./gradlew assembleRelease
+# الناتج: app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+لنسخة النشر أضف توقيعاً في `app/build.gradle.kts`:
+
+```kotlin
+signingConfigs {
+    create("release") {
+        storeFile = file("release-key.jks")
+        storePassword = "****"
+        keyAlias = "video-downloader"
+        keyPassword = "****"
+    }
+}
+buildTypes { release { signingConfig = signingConfigs.getByName("release") } }
+```
+
+أو استخدم **Generate Signed App Bundle** من قائمة Build في Android Studio.
+
+## الحصول على APK جاهز دون Android Studio
+
+المستودع يحتوي على سير عمل GitHub Actions (`.github/workflows/build-apk.yml`)
+يبني نسخة Debug تلقائياً عند أي تعديل على مجلد `android/`:
+
+1. افتح تبويب **Actions** في المستودع واختر سير عمل **Build Android APK**
+   (ينطلق تلقائياً مع هذا الطلب، أو اضغط **Run workflow** يدوياً).
+2. عند انتهاء التشغيل حمّل `VideoDownloader-debug.apk` من قسم **Artifacts**.
+3. انقل الملف إلى هاتفك وثبّته (فعّل «التثبيت من مصادر غير معروفة»).
+
+> ملاحظة: النسخة المبنية عبر Actions تستخدم عنوان الخادم الافتراضي —
+> يمكن تغييره بعد التثبيت من **الإعدادات ← عنوان الخادم** داخل التطبيق.
+
+## بنية المشروع
+
+```
+android/
+├── app/src/main/java/com/videodownloader/app/
+│   ├── DownloaderApp.kt            # تهيئة التطبيق + AdMob
+│   ├── MainActivity.kt             # نقطة الدخول
+│   ├── ads/AdManager.kt            # الإعلان المكافئ + حماية الفاصل/السقف
+│   ├── data/
+│   │   ├── Models.kt               # نماذج متوافقة مع عقود API الخادم
+│   │   ├── api/                    # Retrofit + فك رسائل الخطأ العربية
+│   │   ├── local/HistoryDb.kt      # سجل التحميلات (Room)
+│   │   ├── prefs/AppPrefs.kt       # معرّف الجهاز + الخادم + السمة
+│   │   └── repo/DownloaderRepository.kt  # دورة التحميل الكاملة
+│   └── ui/
+│       ├── MainViewModel.kt        # آلة الحالات: تحليل←تحميل←إعلان←مكافأة
+│       ├── components/AdCountdownDialog.kt  # عدّاد 15 ثانية (نقطة الربط)
+│       ├── screens/                # الرئيسية · السجل · الإعدادات
+│       └── theme/Theme.kt          # فاتح/داكن + ألوان الهوية
+└── app/src/main/res/               # أيقونة، ثيمات، نصوص
+```
+
+## كيف تعمل دورة التحميل؟
+
+1. `POST /api/analyze` — عرض العنوان والجودات المتاحة وأحجامها التقديرية.
+2. `POST /api/download` — يستهلك محاولة أو يعيد **402 needAd**.
+3. عند 402: إعلان AdMob (أو العدّاد) ← `POST /api/ad-reward` ← إعادة المحاولة
+   تلقائياً بنفس الطلب.
+4. `GET /api/job/{id}` كل 1.5 ثانية — نسبة التقدم والسرعة والوقت المتبقي.
+5. عند `ready`: `GET /api/file/{id}` عبر **DownloadManager** الأصلي في أندرويد
+   — حفظ في `Download/VideoDownloader/` مع إشعار نظام.

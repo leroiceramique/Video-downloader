@@ -1,0 +1,77 @@
+# سير عمل بناء APK — يعمل تلقائياً عند تعديل مجلد android/ أو يدوياً من تبويب Actions
+# ينشر الناتج في GitHub Release بحيث يصبح رابط تحميل مباشر للـ APK
+name: Build Android APK
+
+on:
+  push:
+    branches: [main, master, "feature/**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/build-apk.yml"
+  pull_request:
+    paths:
+      - "android/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    name: Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.6
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.6"
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk VideoDownloader-debug.apk
+          ls -lh VideoDownloader-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoDownloader-debug-apk
+          path: VideoDownloader-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: VideoDownloader APK (Debug)
+          body: |
+            نسخة تجريبية (Debug) جاهزة للتثبيت مباشرة على أندرويد.
+            تُحدَّث تلقائياً مع كل تعديل على كود التطبيق.
+
+            للتثبيت: حمّل الملف `VideoDownloader-debug.apk` وافتحه على الهاتف
+            (فعّل «التثبيت من مصادر غير معروفة» عند الطلب).
+
+            بعد التثبيت: غيّر عنوان الخادم من الإعدادات داخل التطبيق
+            إلى رابط خدمة الويب المنشورة على Render.
+          prerelease: true
+          files: VideoDownloader-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
