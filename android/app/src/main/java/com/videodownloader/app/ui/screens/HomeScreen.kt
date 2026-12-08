@@ -2,13 +2,17 @@ package com.videodownloader.app.ui.screens
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,8 +29,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -53,9 +58,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,9 +78,13 @@ import com.videodownloader.app.ui.theme.WarnAmber
 import com.videodownloader.app.util.formatBytes
 import com.videodownloader.app.util.formatDuration
 
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 // الشاشة الرئيسية: رابط ← تحليل ← جودات ← تحميل ← متابعة ← حفظ
-// ═══════════════════════════════════════════════════════════════
+// الإعدادات للمالك فقط: 7 نقرات متتالية على العنوان ثم إدخال رمز PIN
+// ═══════════════════════════════════════════════════════
+
+private const val SECRET_TAPS = 7
+private const val SECRET_TAP_WINDOW_MS = 2500L
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -80,21 +92,56 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+/** نقرات بدون تموّج مرئي — للإيماءة السرية */
+private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
+    this.then(
+        Modifier.clickable(
+            interactionSource = MutableInteractionSource(),
+            indication = null,
+            onClick = onClick
+        )
+    )
+
 @Composable
-fun HomeScreen(vm: MainViewModel) {
+fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val analyzeState by vm.analyze.collectAsState()
     val job by vm.job.collectAsState()
     val quota by vm.quota.collectAsState()
     val selectedFormat by vm.selectedFormat.collectAsState()
     val snack by vm.snack.collectAsState()
+    val cleanedUrl by vm.cleanedUrl.collectAsState()
     val urlInput = remember { mutableStateOf("") }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // مزامنة حقل الإدخال مع الرابط المنظّف (استخراج من نص ملصوق)
+    LaunchedEffect(cleanedUrl) {
+        cleanedUrl?.let {
+            urlInput.value = it
+            vm.consumeCleanedUrl()
+        }
+    }
+
+    // إعادة تهيئة الواجهة بعد تحميل ناجح — حقل فارغ لرابط جديد
+    // (بطاقة النجاح تبقى ظاهرة حتى يضغط «تم» — التصفير يشمل حقل الرابط والجودات)
+    LaunchedEffect(job) {
+        if (job is JobPhase.Done) {
+            urlInput.value = ""
+            vm.resetForNewDownload()
+        }
+    }
+
     var showAdDialog by remember { mutableStateOf(false) }
     var adBusy by remember { mutableStateOf(false) }
     var adAttempt by remember { mutableIntStateOf(0) }
+
+    // ═══ بوابة المالك السرية: نقرات متتالية على العنوان ثم رمز PIN ═══
+    var secretTaps by remember { mutableIntStateOf(0) }
+    var lastTapAt by remember { mutableStateOf(0L) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
 
     // طلب إذن الإشعارات (Android 13+) لإشعارات نظام التحميل
     val notifPermission = rememberLauncherForActivityResult(
@@ -137,16 +184,31 @@ fun HomeScreen(vm: MainViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // ─── العنوان ───
+            // ─── العنوان (إيماءة المالك السرية: 7 نقرات متتالية) ───
             Text(
-                text = "محمّل الفيديو والصوت",
+                text = if (secretTaps in 1..(SECRET_TAPS - 1)) {
+                    "محمّل الفيديو والصوت (${SECRET_TAPS - secretTaps})"
+                } else {
+                    "محمّل الفيديو والصوت"
+                },
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.clickableNoRipple {
+                    val now = System.currentTimeMillis()
+                    secretTaps = if (now - lastTapAt > SECRET_TAP_WINDOW_MS) 1 else secretTaps + 1
+                    lastTapAt = now
+                    if (secretTaps >= SECRET_TAPS) {
+                        secretTaps = 0
+                        pinInput = ""
+                        pinError = false
+                        showPinDialog = true
+                    }
+                }
             )
 
             QuotaBanner(quota?.totalAttempts, quota?.resetsAtMs)
 
-            // ─── حقل الرابط ───
+            // ─── حقل الرابط + زر اللصق ───
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -159,6 +221,19 @@ fun HomeScreen(vm: MainViewModel) {
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp)
                 )
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        if (text.isNotBlank()) {
+                            urlInput.value = text
+                            vm.analyze(text)
+                        }
+                    },
+                    modifier = Modifier.height(56.dp)
+                ) {
+                    Icon(Icons.Filled.ContentPaste, contentDescription = "لصق")
+                }
                 Button(
                     onClick = { vm.analyze(urlInput.value) },
                     enabled = analyzeState !is com.videodownloader.app.ui.AnalyzeState.Loading,
@@ -197,6 +272,12 @@ fun HomeScreen(vm: MainViewModel) {
                 val audios = ready.info.formats.filter { it.kind == "audio" }
                 if (videos.isNotEmpty()) {
                     FormatRow(videos, selectedFormat) { vm.selectFormat(it) }
+                } else {
+                    Text(
+                        text = "لا توجد جودات فيديو لهذا الرابط — يمكنك تحميل الصوت MP3 أدناه",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (audios.isNotEmpty()) {
                     Text(
@@ -233,9 +314,10 @@ fun HomeScreen(vm: MainViewModel) {
         }
     }
 
-    // ─── نافذة الإعلان الاحتياطية ───
+    // ─── نافذة الإعلان الاحتياطية (WebView بكود الشبكة الحقيقي إن لصقه المالك) ───
     if (showAdDialog && job is JobPhase.NeedAd) {
         AdCountdownDialog(
+            adCode = vm.currentAdCode(),
             durationSec = vm.adDurationSec,
             busy = adBusy,
             onComplete = {
@@ -245,6 +327,61 @@ fun HomeScreen(vm: MainViewModel) {
             onDismiss = {
                 showAdDialog = false
                 vm.dismissAd()
+            }
+        )
+    }
+
+    // ─── نافذة رمز المالك (لا تظهر إلا بعد الإيماءة السرية) ───
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showPinDialog = false
+                pinError = false
+            },
+            title = { Text("رمز المالك") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "أدخل الرمز لفتح الإعدادات",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = {
+                            pinInput = it
+                            pinError = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        isError = pinError,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        placeholder = { Text("••••") },
+                        supportingText = if (pinError) {
+                            { Text("الرمز غير صحيح") }
+                        } else null
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (vm.validateOwnerPin(pinInput)) {
+                            showPinDialog = false
+                            onOpenSettings()
+                        } else {
+                            pinError = true
+                        }
+                    },
+                    enabled = pinInput.isNotBlank()
+                ) { Text("فتح") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPinDialog = false
+                    pinError = false
+                }) { Text("إلغاء") }
             }
         )
     }
