@@ -59,11 +59,16 @@ export function formatDuration(seconds?: number | null): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** اختيار عرض آمن للجودة — لا نقبل أبداً نصاً خاماً من العميل داخل أوامر النظام */
+/**
+ * اختيار ارتفاع آمن — لا نقبل أبداً نصاً خاماً من العميل داخل أوامر النظام.
+ * نقبل أي ارتفاع صحيح 0..4320 بدل قائمة ثابتة، لأن المنصات تعيد ارتفاعات
+ * غير قياسية للفيديو العمودي (مثل TikTok: 1024p) كان الخادم يرفضها سابقاً
+ * بخطأ «جودة غير مدعومة». القيمة 0 تعني «أفضل جودة متاحة بلا سقف».
+ */
 export function safeHeight(h: unknown): number | null {
-  const allowed = [360, 480, 720, 1080, 1440, 2160];
-  const n = Number(h);
-  return allowed.includes(n) ? n : null;
+  const n = Math.round(Number(h));
+  if (!Number.isFinite(n) || n < 0 || n > 4320) return null;
+  return n;
 }
 
 export function safeAbr(a: unknown): number | null {

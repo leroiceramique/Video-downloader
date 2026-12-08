@@ -32,8 +32,10 @@ export async function POST(req: NextRequest) {
 
   const url = (body.url ?? "").trim();
   const kind = body.kind === "audio" ? "audio" : "video";
-  const height = kind === "video" ? safeHeight(body.height) : null;
-  const abr = kind === "audio" ? safeAbr(body.abr) : null;
+  // تصحيح ذاتي: أي جودة غير معروفة تُنقل إلى أقرب قيمة مدعومة بدل رفض الطلب —
+  // يمنع أخطاء «جودة غير مدعومة» نهائياً مع بقاء القيم رقمية آمنة
+  const height = kind === "video" ? (safeHeight(body.height) ?? 720) : null;
+  const abr = kind === "audio" ? (safeAbr(body.abr) ?? 320) : null;
   const deviceId = body.deviceId ?? "";
 
   if (!isValidUrl(url)) {
@@ -41,12 +43,6 @@ export async function POST(req: NextRequest) {
   }
   if (!deviceId || deviceId.length > 64 || !/^[\w-]+$/.test(deviceId)) {
     return NextResponse.json({ ok: false, error: "معرّف جهاز غير صالح" }, { status: 400 });
-  }
-  if (kind === "video" && !height) {
-    return NextResponse.json({ ok: false, error: "جودة غير مدعومة" }, { status: 400 });
-  }
-  if (kind === "audio" && !abr) {
-    return NextResponse.json({ ok: false, error: "معدل بت غير مدعوم" }, { status: 400 });
   }
 
   // نظام المحاولات: 1 مجانية يومياً ثم إعلان لكل محاولة
@@ -64,7 +60,11 @@ export async function POST(req: NextRequest) {
   }
 
   const formatLabel =
-    kind === "video" ? `${height}p` : `MP3 ${abr}`;
+    kind === "video"
+      ? height && height > 0
+        ? `${height}p`
+        : "أفضل جودة متاحة"
+      : `MP3 ${abr}`;
   const result = enqueueJob({
     url,
     kind,

@@ -52,6 +52,17 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    // صيغ فارغة (مثل بعض روابط فيسبوك) → خطأ واضح بدل نجاح فارغ يربك التطبيقات
+    if (!info.formats.length) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "لم تُرجع المنصة أي صيغة قابلة للتحميل لهذا الرابط — غالباً المحتوى يتطلب تسجيل دخول. جرّب رابطاً آخر أو أعد المحاولة لاحقاً",
+        },
+        { status: 422 }
+      );
+    }
     const data = { video: info, demo: false };
     cache.set(url, { at: Date.now(), data });
     return NextResponse.json({ ok: true, ...data, cached: false });

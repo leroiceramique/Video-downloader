@@ -199,9 +199,13 @@ async function processJob(job: Job) {
     }
     outPath = await generateDemoFile(job.kind, dir);
   } else {
+    // الارتفاع 0 = «أفضل جودة متاحة» بلا سقف ارتفاع؛ و/أفضل في النهاية
+    // شبكة أمان تضمن نجاح التحميل حتى لو لم يطابق أي ارتفاع
     const selector =
       job.kind === "video"
-        ? `bestvideo[height<=${job.height}][ext=mp4]+bestaudio/best[height<=${job.height}]/best[height<=${job.height}]`
+        ? job.height && job.height > 0
+          ? `bestvideo[height<=${job.height}][ext=mp4]+bestaudio/best[height<=${job.height}]/best`
+          : "bestvideo[ext=mp4]+bestaudio/best"
         : "bestaudio/best";
     outPath = await downloadMedia(
       job.url,
