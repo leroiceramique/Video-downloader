@@ -30,12 +30,39 @@ export function detectPlatform(url: string): string {
   return "أخرى";
 }
 
+// محارف غير مرئية تلصق أحياناً مع روابط النسخ (اتجاه النص، صفر العرض…)
+const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]/g;
+const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"'`]+/i;
+const BARE_HOST_RE = /^(www\.)?[\w-]+(\.[\w-]{2,})+/i;
+const TRAILING_PUNCT_RE = /[)\]}>,.;:!?'»…]+$/;
+
+/**
+ * استخراج الرابط من أي نص ملصوق — يصلح مشكلة «رابط غير صالح»
+ * عندما ينسخ المستخدم الرابط مع نص محيط (تعليق/هاشتاق/علامات ترقيم):
+ *   "شاهد هذا! https://vm.tiktok.com/ZMxxx/ 🔥" → "https://vm.tiktok.com/ZMxxx/"
+ * كما يقبل روابط بلا بروتوكول مثل "www.tiktok.com/@user/video/1".
+ */
+export function extractUrl(input: string): string {
+  let s = (input ?? "").replace(INVISIBLE_RE, "").trim();
+  const m = s.match(URL_IN_TEXT_RE);
+  if (m) {
+    s = m[0];
+  } else if (!/^https?:\/\//i.test(s) && BARE_HOST_RE.test(s)) {
+    s = "https://" + s;
+  }
+  // علامات ترقيم لاصقة في نهاية الرابط (من اقتباسات النص)
+  s = s.replace(TRAILING_PUNCT_RE, "");
+  return s.trim();
+}
+
 export function isValidUrl(url: string): boolean {
   if (!url || url.length > 2048) return false;
   if (/[\r\n\s]/.test(url)) return false;
   try {
     const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:";
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    // يجب وجود اسم مضيف حقيقي (يمنع "http://" الفارغ)
+    return u.hostname.length > 0 && u.hostname.includes(".");
   } catch {
     return false;
   }

@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { CONFIG } from "@/lib/config";
 import { consumeAttempt, getQuota, rateLimit } from "@/lib/store";
 import { enqueueJob } from "@/lib/queue";
-import { getClientIp, isValidUrl, safeHeight, safeAbr } from "@/lib/utils";
+import { getClientIp, extractUrl, isValidUrl, safeHeight, safeAbr } from "@/lib/utils";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
@@ -30,7 +30,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "طلب غير صالح" }, { status: 400 });
   }
 
-  const url = (body.url ?? "").trim();
+  // استخراج الرابط من أي نص ملصوق (يصلح «رابط غير صالح» مع النسخ المحيط بالنص)
+  const url = extractUrl(body.url ?? "");
   const kind = body.kind === "audio" ? "audio" : "video";
   // تصحيح ذاتي: أي جودة غير معروفة تُنقل إلى أقرب قيمة مدعومة بدل رفض الطلب —
   // يمنع أخطاء «جودة غير مدعومة» نهائياً مع بقاء القيم رقمية آمنة

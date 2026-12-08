@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { CONFIG } from "@/lib/config";
 import { analyzeUrl } from "@/lib/ytdlp";
 import { demoInfo } from "@/lib/demo";
-import { getClientIp, isValidUrl, detectPlatform } from "@/lib/utils";
+import { getClientIp, extractUrl, isValidUrl, detectPlatform } from "@/lib/utils";
 import { rateLimit } from "@/lib/store";
 
 const g = globalThis as unknown as {
@@ -29,7 +29,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "طلب غير صالح" }, { status: 400 });
   }
 
-  const url = (body.url ?? "").trim();
+  // استخراج الرابط من أي نص ملصوق (يصلح «رابط غير صالح» مع النسخ المحيط بالنص)
+  const url = extractUrl(body.url ?? "");
   if (!isValidUrl(url)) {
     return NextResponse.json(
       { ok: false, error: "أدخل رابطاً صحيحاً يبدأ بـ http أو https" },
