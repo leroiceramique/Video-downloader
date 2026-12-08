@@ -13,24 +13,25 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
-        // ═══════════════════════════════════════════════════════════
+        // ═══════════════════════════════════════════════════════
         // الإعدادات المهمة — عدّل قبل البناء:
-        // 1) API_BASE_URL: رابط تطبيق الويب المنشور على Render
-        // 2) ADMOB_REWARDED_ID: وحدة الإعلان المكافئ من حساب AdMob
-        //    (القيمة الحالية = وحدة اختبار رسمية من Google)
-        // ═══════════════════════════════════════════════════════════
-        buildConfigField("String", "API_BASE_URL", "\"https://your-app.onrender.com\"")
+        // 1) API_BASE_URL: رابط خدمة Render الموحدة (الويب + البوت)
+        // 2) ADMOB_REWARDED_ID: وحدة الإعلان المكافئ الحقيقية من AdMob
+        // 3) كود Adsterra/PropellerAds يُلصق من داخل التطبيق:
+        //    الإعدادات المخفية (7 نقرات على العنوان + PIN) ← كود الإعلان
+        // ═══════════════════════════════════════════════════════
+        buildConfigField("String", "API_BASE_URL", "\"https://video-downloader-1-938d.onrender.com\"")
         buildConfigField(
             "String",
             "ADMOB_REWARDED_ID",
-            "\"ca-app-pub-3940256099942544/5224354917\""
+            "\"ca-app-pub-4923241032495065/2823089860\""
         )
-        // معرّف تطبيق AdMob — استبدله بمعرّفك الحقيقي عند التسجيل
+        // معرّف تطبيق AdMob الحقيقي من حساب المالك
         manifestPlaceholders["ADMOB_APP_ID"] =
-            "ca-app-pub-3940256099942544~3347511713"
+            "ca-app-pub-4923241032495065~4696116725"
     }
 
     buildTypes {
@@ -62,7 +63,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.06.01")
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.13.1")

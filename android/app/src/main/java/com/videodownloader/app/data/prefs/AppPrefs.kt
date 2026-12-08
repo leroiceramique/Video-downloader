@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
 
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 // تفضيلات التطبيق: معرّف الجهاز + عنوان الخادم + وضع السمة
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 
 class AppPrefs(context: Context) {
 
@@ -53,13 +53,30 @@ class AppPrefs(context: Context) {
         _themeMode.value = mode
     }
 
+    // ═══ رمز المالك — يفتح شاشة الإعدادات المخفية فقط ═══
+    // الافتراضي 1234 — يمكن تغييره من داخل الإعدادات بعد الفتح
+    var ownerPin: String
+        get() = sp.getString(KEY_OWNER_PIN, null)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_OWNER_PIN
+        set(value) = sp.edit().putString(KEY_OWNER_PIN, value.trim()).apply()
+
+    // ═══ كود الإعلان الحقيقي (Adsterra / PropellerAds) — للمالك فقط ═══
+    // يُلصق من لوحة شبكة الإعلانات (وسم <script> أو <iframe> أو رابط مباشر)
+    // ويُعرض داخل WebView في نافذة «مشاهدة إعلان»
+    var adCodeHtml: String
+        get() = sp.getString(KEY_AD_CODE, null)?.takeIf { it.isNotBlank() } ?: ""
+        set(value) = sp.edit().putString(KEY_AD_CODE, value.trim()).apply()
+
     companion object {
         const val THEME_SYSTEM = 0
         const val THEME_LIGHT = 1
         const val THEME_DARK = 2
+        const val DEFAULT_OWNER_PIN = "1234"
 
         private const val KEY_DEVICE = "device_id"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_OWNER_PIN = "owner_pin"
+        private const val KEY_AD_CODE = "ad_code_html"
     }
 }
