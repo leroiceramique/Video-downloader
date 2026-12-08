@@ -77,6 +77,29 @@ function run(
   });
 }
 
+/** كشف حجب التحقق الآلي (يوتيوب على IP مراكز البيانات) */
+function isBotCheck(errText: string): boolean {
+  const e = errText.toLowerCase();
+  return (
+    e.includes("sign in to confirm") ||
+    e.includes("not a bot") ||
+    (e.includes("bot") && e.includes("check"))
+  );
+}
+
+/**
+ * محاولة بديلة عند التحقق الآلي: عملاء تشغيل بديلون يتفادون حجب IP الخوادم
+ * (tv / android_vr / web_safari) — بدون الحاجة لملف cookies
+ */
+function botCheckWorkaroundArgs(): string[] {
+  return [
+    "--extractor-args",
+    "youtube:player_client=tv,android_vr,web_safari,mweb",
+    "--user-agent",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  ];
+}
+
 /** ترجمة أخطاء yt-dlp إلى رسائل عربية واضحة */
 export function categorizeError(errText: string, maxMb: number): string {
   const e = errText.toLowerCase();
@@ -114,7 +137,23 @@ export async function analyzeUrl(url: string): Promise<VideoInfo> {
     "--no-check-certificates",
     url,
   ];
-  const { code, stdout, stderr } = await run(args, 45_000);
+  let { code, stdout, stderr } = await run(args, 45_000);
+
+  // إعادة محاولة ذكية عند حجب التحقق الآلي — عملاء بديلون بدون cookies
+  if ((code !== 0 || !stdout.trim()) && isBotCheck(stderr)) {
+    const retry = await run(
+      [...baseArgs(), ...botCheckWorkaroundArgs(), "-J", "--no-check-certificates", url],
+      45_000
+    );
+    if (retry.code === 0 && retry.stdout.trim()) {
+      code = retry.code;
+      stdout = retry.stdout;
+      stderr = retry.stderr;
+    } else {
+      stderr = retry.stderr || stderr;
+    }
+  }
+
   if (code !== 0 || !stdout.trim()) {
     throw new Error(categorizeError(stderr || stdout || "unknown", CONFIG.MAX_FILE_SIZE_MB));
   }
@@ -163,6 +202,36 @@ function buildInfo(info: any): VideoInfo {
       selector: `bestvideo[height<=${found}][ext=mp4]+bestaudio/best[height<=${found}]/best[height<=${found}]`,
     });
     byHeight.delete(found);
+  }
+
+  // شبكة أمان: بعض المنصات تعيد مسارات فيديو بلا بيانات ارتفاع إطلاقاً —
+  // نضيف خيار «أفضل جودة متاحة» (height=0) حتى لا تظهر قائمة فيديو فارغة
+  if (!formats.some((f) => f.kind === "video")) {
+    const hasVideoStreams = (info.formats ?? []).some(
+      (f: any) => f.vcodec && f.vcodec !== "none"
+    );
+    if (hasVideoStreams) {
+      let bestVideoSize: number | null = null;
+      for (const f of info.formats ?? []) {
+        if (!f.vcodec || f.vcodec === "none") continue;
+        const size =
+          f.filesize ??
+          f.filesize_approx ??
+          (f.tbr && duration ? Math.round((f.tbr * duration * 1000) / 8) : null);
+        if (size && (!bestVideoSize || size > bestVideoSize)) bestVideoSize = size;
+      }
+      formats.unshift({
+        kind: "video",
+        label: "أفضل جودة متاحة",
+        height: 0,
+        ext: "mp4",
+        sizeBytes:
+          bestVideoSize && bestAudioSize
+            ? bestVideoSize + bestAudioSize
+            : bestVideoSize ?? null,
+        selector: "bestvideo[ext=mp4]+bestaudio/best",
+      });
+    }
   }
 
   // خيارات الصوت MP3
@@ -241,7 +310,7 @@ export async function downloadMedia(
   }
   args.push(url);
 
-  const { code, stderr } = await run(args, CONFIG.DOWNLOAD_TIMEOUT_SEC * 1000, (line) => {
+  let { code, stderr } = await run(args, CONFIG.DOWNLOAD_TIMEOUT_SEC * 1000, (line) => {
     if (!onProgress || !line.startsWith("dl:")) return;
     const parts = line.slice(3).trim().split("|");
     if (parts.length >= 3) {
@@ -255,6 +324,35 @@ export async function downloadMedia(
       }
     }
   });
+
+  // إعادة محاولة ذكية عند حجب التحقق الآلي أثناء التحميل
+  if (code !== 0 && isBotCheck(stderr)) {
+    const retryArgs = args.filter(
+      (a, i) => !(a === url && i === args.length - 1)
+    );
+    const retry = await run(
+      [...retryArgs, ...botCheckWorkaroundArgs(), url],
+      CONFIG.DOWNLOAD_TIMEOUT_SEC * 1000,
+      onProgress
+        ? (line) => {
+            if (!line.startsWith("dl:")) return;
+            const parts = line.slice(3).trim().split("|");
+            if (parts.length >= 3) {
+              const percent = parseFloat(parts[0].replace("%", "").trim());
+              if (!isNaN(percent)) {
+                onProgress({
+                  percent: Math.min(100, Math.max(0, percent)),
+                  speedText: parts[1].trim() === "Unknown" ? "" : parts[1].trim(),
+                  etaText: parts[2].trim() === "Unknown" ? "" : parts[2].trim(),
+                });
+              }
+            }
+          }
+        : undefined
+    );
+    code = retry.code;
+    stderr = retry.stderr || stderr;
+  }
 
   if (code !== 0) {
     throw new Error(categorizeError(stderr || `exit ${code}`, CONFIG.MAX_FILE_SIZE_MB));
