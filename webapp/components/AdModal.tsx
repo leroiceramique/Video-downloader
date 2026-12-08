@@ -2,7 +2,7 @@
 
 // ═══════════════════════════════════════════════════════════════
 // نافذة الإعلان — نظام «شاهد إعلاناً ← احصل على محاولة»
-// حالياً: إعلان تجريبي بعدّاد 15 ثانية.
+// حالتاً: إعلان تجريبي بعدّاد 15 ثانية.
 //
 // للربط الحقيقي لاحقاً (Adsterra / PropellerAds):
 // 1) ضع المفاتيح في .env.local → AD_PROVIDER, AD_BANNER_KEY ...
@@ -15,13 +15,13 @@ import { CONFIG } from "@/lib/config";
 
 interface AdModalProps {
   open: boolean;
-  onComplete: () => void;
+  onComplete: () => boolean | Promise<boolean>;
   onClose: () => void;
   busy?: boolean;
 }
 
 export default function AdModal({ open, onComplete, onClose, busy }: AdModalProps) {
-  const [seconds, setSeconds] = useState(CONFIG.AD_DURATION_SEC);
+  const [seconds, setSeconds] = useState<number>(CONFIG.AD_DURATION_SEC);
   const [claimed, setClaimed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

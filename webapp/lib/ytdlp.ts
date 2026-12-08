@@ -149,7 +149,7 @@ function buildInfo(info: any): VideoInfo {
   }
 
   for (const h of CONFIG.VIDEO_HEIGHTS) {
-    const found = [...byHeight.keys()].sort((a, b) => b - a).find((k) => k <= h);
+    const found = Array.from(byHeight.keys()).sort((a, b) => b - a).find((k) => k <= h);
     if (!found) continue;
     const cur = byHeight.get(found)!;
     const size =
