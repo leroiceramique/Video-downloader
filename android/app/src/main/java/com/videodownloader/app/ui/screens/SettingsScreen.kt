@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,9 +32,10 @@ import com.videodownloader.app.ads.AdManager
 import com.videodownloader.app.data.prefs.AppPrefs
 import com.videodownloader.app.ui.MainViewModel
 
-// ═══════════════════════════════════════════════════════════════
-// شاشة الإعدادات: المظهر + عنوان الخادم + حالة الحصة + حول
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
+// شاشة الإعدادات — للمالك فقط (تُفتح بالإيماءة السرية + رمز PIN):
+// المظهر + تغيير رمز المالك + عنوان الخادم + كود الإعلان + حالة الحصة + حول
+// ═══════════════════════════════════════════════════════
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
@@ -75,6 +77,34 @@ fun SettingsScreen(vm: MainViewModel) {
             }
         }
 
+        // ─── تغيير رمز المالك ───
+        SectionCard(title = "رمز المالك") {
+            Text(
+                text = "الرمز المطلوب لفتح هذه الشاشة من الإيماءة السرية (7 نقرات على العنوان)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            var newPin by remember { mutableStateOf("") }
+            OutlinedTextField(
+                value = newPin,
+                onValueChange = { newPin = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("رمز جديد (4 أرقام على الأقل)") }
+            )
+            Button(
+                onClick = {
+                    if (newPin.trim().length >= 4) {
+                        vm.setOwnerPin(newPin)
+                        newPin = ""
+                        Toast.makeText(context, "تم تغيير الرمز", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "الرمز قصير جداً — 4 أحرف على الأقل", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) { Text("حفظ الرمز الجديد") }
+        }
+
         // ─── عنوان الخادم ───
         SectionCard(title = "عنوان الخادم") {
             Text(
@@ -99,6 +129,35 @@ fun SettingsScreen(vm: MainViewModel) {
                     ).show()
                 }
             ) { Text("حفظ العنوان") }
+        }
+
+        // ─── كود الإعلان الحقيقي (Adsterra / PropellerAds) ───
+        SectionCard(title = "كود الإعلان (Adsterra / PropellerAds)") {
+            Text(
+                text = "الصق كود وحدتك الإعلانية من لوحة شبكتك — وسم <script> أو <iframe> كاملاً، " +
+                    "أو رابط Adsterra Smart Direct المباشر. يظهر فوراً داخل نافذة «مشاهدة إعلان». " +
+                    "اتركه فارغاً ليعمل العدّاد المحايد.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            var adCode by remember { mutableStateOf(vm.currentAdCode()) }
+            OutlinedTextField(
+                value = adCode,
+                onValueChange = { adCode = it },
+                modifier = Modifier.fillMaxWidth().height(140.dp),
+                placeholder = { Text("<script src='//…'>…</script> أو https://…") }
+            )
+            Button(
+                onClick = {
+                    vm.setAdCode(adCode)
+                    Toast.makeText(
+                        context,
+                        if (adCode.isBlank()) "أُلغيت المساحة الإعلانية — سيعمل العدّاد المحايد"
+                        else "حُفظ كود الإعلان — سيظهر في نافذة مشاهدة الإعلان",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            ) { Text("حفظ كود الإعلان") }
         }
 
         // ─── حالة الحصة ───

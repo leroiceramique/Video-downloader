@@ -14,20 +14,22 @@ import com.videodownloader.app.data.VideoInfo
 import com.videodownloader.app.data.local.HistoryDb
 import com.videodownloader.app.data.local.HistoryItem
 import com.videodownloader.app.data.repo.DownloaderRepository
+import com.videodownloader.app.util.extractUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 // ViewModel الرئيسي — آلة الحالات الكاملة لدورة التحميل:
 //
 //   تحليل ← اختيار جودة ← بدء تحميل
 //     ├─ 200: متابعة المهمة ← حفظ في مجلد التنزيلات ← سجل
 //     ├─ 402 needAd: إعلان ← مكافأة ← إعادة المحاولة تلقائياً
 //     └─ خطأ: رسالة عربية + تحديث الحصة
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 
 // ═══════════ حالة التحليل ═══════════
 
@@ -75,6 +77,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _snack = MutableStateFlow<String?>(null)
     val snack: StateFlow<String?> = _snack
 
+    /** الرابط المستخرج من نص ملصوق — تُحدّثه الواجهة في حقل الإدخال ثم تستهلكه */
+    private val _cleanedUrl = MutableStateFlow<String?>(null)
+    val cleanedUrl: StateFlow<String?> = _cleanedUrl
+
     private val _selectedFormat = MutableStateFlow<VideoFormat?>(null)
     val selectedFormat: StateFlow<VideoFormat?> = _selectedFormat
 
@@ -82,7 +88,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val history: Flow<List<HistoryItem>> = historyDao.observeAll()
 
     private var repo: DownloaderRepository? = null
-    private var selectedFormat: VideoFormat? = null
     private var lastAnalyzedUrl: String? = null
     private var pendingRequest: DownloadRequest? = null
     private var currentJobId: String? = null
@@ -110,16 +115,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ═══════════ التحليل ═══════════
 
-    fun analyze(url: String) {
-        val clean = url.trim()
+    /**
+     * يقبل أي نص ملصوق (زر نسخ الرابط يضيف نصاً محيطاً غالباً) —
+     * ننتزع أول رابط http(s) من النص ونعرضه في الحقل تلقائياً.
+     */
+    fun analyze(rawInput: String) {
+        val clean = extractUrl(rawInput)
         if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-            _analyze.value = AnalyzeState.Failed("أدخل رابطاً صحيحاً يبدأ بـ http أو https")
+            _analyze.value = AnalyzeState.Failed(
+                "لم أعثر على رابط صالح — الصق رابطاً يبدأ بـ http أو https (زر النسخ يكفي حتى لو نُسخ مع نص محيط)"
+            )
             return
         }
         if (_job.value !is JobPhase.None) {
             _snack.value = "هناك تحميل جارٍ — انتظر انتهاءه أو ألغِه"
             return
         }
+        // مزامنة الحقل مع الرابط المنظّف (يحذف النص المحيط والمحارف الخفية)
+        _cleanedUrl.value = clean
         _analyze.value = AnalyzeState.Loading(clean)
         viewModelScope.launch {
             try {
@@ -129,7 +142,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _analyze.value = AnalyzeState.Failed(resp.error ?: "تعذر تحليل الرابط")
                 } else {
                     lastAnalyzedUrl = clean
-                    _selectedFormat.value = null
+                    // اختيار تلقائي لأعلى جودة فيديو (أو أول صيغة صوت) —
+                    // يوفر خطوة «اختر جودة أولاً» ويجعل الزر جاهزاً فوراً
+                    _selectedFormat.value =
+                        info.formats.firstOrNull { it.kind == "video" }
+                            ?: info.formats.firstOrNull()
                     _analyze.value =
                         AnalyzeState.Ready(info, resp.demo, resp.demoReason, resp.cached)
                 }
@@ -221,6 +238,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ═══════════ حفظ الملف النهائي على الجهاز ═══════════
+    //
+    // استراتيجية ثلاثية ضد «فشل حفظ الملف»:
+    //   1) DownloadManager (إشعارات النظام + استكمال تلقائي)
+    //   2) إعادة إدراج جديدة حتى 3 محاولات (الخادم الآن لا يحذف الملف بعد أول تسليم)
+    //   3) حفظ بديل يدوي مباشر (HttpURLConnection + MediaStore)
 
     private fun saveToDownloads(job: JobState, jobId: String) {
         val repository = repository()
@@ -240,35 +262,55 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
             _job.value = JobPhase.Saving(0)
+            val name = job.fileName ?: job.title
+            val kind = job.kind ?: "video"
+            var lastReason = ""
 
-            val handle = try {
-                repository.enqueueSave(jobId, job.kind ?: "video", job.fileName ?: job.title)
-            } catch (e: Exception) {
-                _job.value = JobPhase.Failed("تعذر بدء الحفظ: ${e.message}")
-                historyDao.updateStatus(rowId, "failed")
-                currentJobId = null
-                return@launch
+            // 1+2: DownloadManager حتى 3 إدراجات جديدة
+            for (attempt in 1..3) {
+                val handle = try {
+                    repository.enqueueSave(jobId, kind, name, attempt)
+                } catch (e: Exception) {
+                    lastReason = "تعذر بدء الحفظ: ${e.message}"
+                    break
+                }
+                var succeeded: String? = null
+                repository.observeSave(handle.dmId).collect { progress ->
+                    when (progress.status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> succeeded = progress.localUri ?: "dm://"
+                        DownloadManager.STATUS_FAILED ->
+                            lastReason = repository.dmReasonText(progress.reason)
+                        else -> _job.value = JobPhase.Saving(progress.percent)
+                    }
+                }
+                if (succeeded != null) {
+                    _job.value = JobPhase.Done(handle.fileName, succeeded)
+                    historyDao.updateResult(rowId, "completed", succeeded, job.sizeBytes)
+                    currentJobId = null
+                    refreshQuota()
+                    return@launch
+                }
+                if (attempt < 3) delay(2500)
             }
 
-            repository.observeSave(handle.dmId).collect { progress ->
-                when (progress.status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        _job.value = JobPhase.Done(handle.fileName, progress.localUri)
-                        historyDao.updateResult(
-                            rowId, "completed", progress.localUri, job.sizeBytes
-                        )
-                        currentJobId = null
-                        refreshQuota()
-                    }
-
-                    DownloadManager.STATUS_FAILED -> {
-                        _job.value = JobPhase.Failed("فشل حفظ الملف على الجهاز — أعد المحاولة")
-                        historyDao.updateStatus(rowId, "failed")
-                        currentJobId = null
-                    }
-
-                    else -> _job.value = JobPhase.Saving(progress.percent)
-                }
+            // 3: حفظ بديل يدوي — يفشل فقط إذا الخادم أو التخزين معطّل فعلاً
+            _snack.value = "جاري الحفظ بطريقة بديلة…"
+            repository.manualSave(jobId, kind, name) { pct ->
+                _job.value = JobPhase.Saving(pct)
+            }.onSuccess { uri ->
+                _job.value = JobPhase.Done(name, uri)
+                historyDao.updateResult(rowId, "completed", uri, job.sizeBytes)
+                currentJobId = null
+                refreshQuota()
+            }.onFailure { e ->
+                val msg = e.message
+                _job.value = JobPhase.Failed(
+                    if (msg?.contains("أعد التحليل") == true || msg?.contains("انتهت") == true) msg
+                    else listOf(lastReason, msg).filter { s -> !s.isNullOrBlank() }
+                        .joinToString(" — ").ifBlank { "فشل حفظ الملف — أعد المحاولة" }
+                )
+                historyDao.updateStatus(rowId, "failed")
+                currentJobId = null
             }
         }
     }
@@ -285,6 +327,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_job.value is JobPhase.Failed || _job.value is JobPhase.Done) {
             _job.value = JobPhase.None
         }
+    }
+
+    /**
+     * إعادة تهيئة الواجهة بعد تحميل ناجح — يحصل المستخدم على حقل رابط جديد
+     * فارغاً، وأي تحميل تالٍ يمر مجدداً عبر فحص الحصة ← نافذة الإعلان.
+     */
+    fun resetForNewDownload() {
+        lastAnalyzedUrl = null
+        pendingRequest = null
+        _selectedFormat.value = null
+        _analyze.value = AnalyzeState.Idle
     }
 
     /** يُستدعى بعد إتمام مشاهدة الإعلان (AdMob أو العدّاد الاحتياطي) */
@@ -330,9 +383,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _snack.value = null
     }
 
-    // ═══════════ الإعدادات ═══════════
+    fun consumeCleanedUrl() {
+        _cleanedUrl.value = null
+    }
+
+    // ═══════════ الإعدادات (للمالك فقط) ═══════════
 
     fun setThemeMode(mode: Int) = prefs.setThemeMode(mode)
+
+    /** التحقق من رمز المالك — يفتح بوابة الإعدادات المخفية */
+    fun validateOwnerPin(pin: String): Boolean = pin.trim() == prefs.ownerPin
+
+    /** تغيير رمز المالك من داخل الإعدادات */
+    fun setOwnerPin(pin: String) {
+        val clean = pin.trim()
+        if (clean.length >= 4) prefs.ownerPin = clean
+    }
 
     /** تحديث عنوان الخادم — يعيد true عند صلاحية الرابط */
     fun updateBaseUrl(url: String): Boolean {
@@ -355,4 +421,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val adDurationSec: Int get() = com.videodownloader.app.ads.AdManager.AD_DURATION_SEC
+
+    // ═══ كود الإعلان الحقيقي — يضبطه المالك من الإعدادات المخفية ═══
+
+    fun currentAdCode(): String = prefs.adCodeHtml
+
+    fun setAdCode(code: String) {
+        prefs.adCodeHtml = code
+    }
 }
