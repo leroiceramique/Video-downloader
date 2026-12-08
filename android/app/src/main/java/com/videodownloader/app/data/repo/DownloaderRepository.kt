@@ -1,10 +1,13 @@
 package com.videodownloader.app.data.repo
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import com.videodownloader.app.data.AdRewardResponse
 import com.videodownloader.app.data.AnalyzeBody
 import com.videodownloader.app.data.AnalyzeResponse
@@ -16,16 +19,24 @@ import com.videodownloader.app.data.Quota
 import com.videodownloader.app.data.api.ApiClient
 import com.videodownloader.app.data.api.ApiService
 import com.videodownloader.app.util.sanitizeFileName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.coroutines.coroutineContext
 
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 // المستودع: كل اتصالات الخادم + حفظ الملف على الجهاز
 // يطبّق نفس دورة تطبيق الويب:
 // تحليل ← بدء تحميل (402 needAd؟) ← إعلان ← مكافأة ← إعادة المحاولة
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════
 
 class DownloaderRepository(
     private val context: Context,
@@ -109,7 +120,9 @@ class DownloaderRepository(
             onState(job)
             when (job.status) {
                 "ready", "delivered" -> return job
-                "error" -> throw ApiException(
+                // الخادم يستخدم «failed» عند فشل المهمة (و«error» احتياطاً) —
+                // قبل الإصلاح كان التطبيق ينتظر 15 دقيقة ثم «انتهت المهلة»
+                "error", "failed" -> throw ApiException(
                     job.error ?: "فشل التحميل على الخادم — أُعيدت محاولتك تلقائياً"
                 )
                 "canceled" -> throw ApiException("أُلغيت المهمة")
@@ -127,9 +140,17 @@ class DownloaderRepository(
 
     data class SaveHandle(val dmId: Long, val fileName: String)
 
-    fun enqueueSave(jobId: String, kind: String, fileName: String?): SaveHandle {
+    /**
+     * حفظ عبر DownloadManager (الطريقة الأساسية — إشعارات نظام + استكمال تلقائي).
+     * attempt ≥ 2 يستعمل اسماً مختلفاً — لأن فشل سابق قد يترك ملفاً جزئياً
+     * وDownloadManager يفشل عند وجود الملف مسبقاً.
+     */
+    fun enqueueSave(jobId: String, kind: String, fileName: String?, attempt: Int = 1): SaveHandle {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val safeName = sanitizeFileName(fileName ?: "video-downloader")
+        val base = sanitizeFileName(fileName ?: "video-downloader")
+        val ext = base.substringAfterLast('.', "mp4")
+        val stem = base.removeSuffix(".$ext")
+        val safeName = if (attempt <= 1) base else "$stem($attempt).$ext"
         val url = "${baseUrlProvider().trimEnd('/')}/api/file/$jobId"
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(safeName)
@@ -147,7 +168,7 @@ class DownloaderRepository(
         return SaveHandle(dm.enqueue(request), safeName)
     }
 
-    data class SaveProgress(val status: Int, val percent: Int, val localUri: String?)
+    data class SaveProgress(val status: Int, val percent: Int, val localUri: String?, val reason: Int = 0)
 
     /** مراقبة تقدّم حفظ الملف في مجلد التنزيلات */
     fun observeSave(dmId: Long) = flow {
@@ -156,11 +177,15 @@ class DownloaderRepository(
             var status = DownloadManager.STATUS_PENDING
             var percent = 0
             var uri: String? = null
+            var reason = 0
             val cursor: Cursor? = dm.query(DownloadManager.Query().setFilterById(dmId))
             cursor?.use {
                 if (it.moveToFirst()) {
                     status = it.getInt(
                         it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                    )
+                    reason = it.getInt(
+                        it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
                     )
                     val total = it.getLong(
                         it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
@@ -178,12 +203,146 @@ class DownloaderRepository(
                     }
                 }
             }
-            emit(SaveProgress(status, percent, uri))
+            emit(SaveProgress(status, percent, uri, reason))
             if (status == DownloadManager.STATUS_SUCCESSFUL ||
                 status == DownloadManager.STATUS_FAILED
             ) return@flow
             delay(2000)
         }
+    }
+
+    /** ترجمة سبب فشل DownloadManager إلى رسالة عربية دقيقة */
+    fun dmReasonText(reason: Int): String = when (reason) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE ->
+            "مساحة التخزين ممتلئة — احرر بعض المساحة ثم أعد المحاولة"
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS ->
+            "الملف موجود مسبقاً في مجلد التنزيلات"
+        DownloadManager.ERROR_FILE_ERROR,
+        DownloadManager.ERROR_DEVICE_NOT_FOUND ->
+            "تعذر الكتابة إلى التخزين — تحقق من بطاقة الذاكرة"
+        DownloadManager.ERROR_UNHANDLED_HTTP_CODE,
+        DownloadManager.ERROR_HTTP_DATA_ERROR ->
+            "الخادم لم يسلّم الملف — سيجرب التطبيق طريقة بديلة تلقائياً"
+        DownloadManager.ERROR_CANNOT_RESUME ->
+            "انقطع التحميل ولم يستكمل — أعد المحاولة"
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS ->
+            "خطأ في توجيه الخادم — أعد المحاولة لاحقاً"
+        1010 -> /* DownloadManager.ERROR_BLOCKED غير مُصدّر في SDK */
+            "التحميل محجوب من إعدادات الجهاز"
+        else -> "فشل حفظ الملف على الجهاز — أعد المحاولة"
+    }
+
+    // ═══════════ حفظ بديل يدوي — يعمل حتى لو فشل DownloadManager نهائياً ═══════════
+
+    /**
+     * تحميل مباشر بـ HttpURLConnection + استكمال Range من ملف جزئي سابق،
+     * ثم الحفظ في مجلد Download/VideoDownloader عبر MediaStore (أندرويد 10+)
+     * أو مجلد التطبيق الخاص (أقدم — دون أذونات).
+     * يعيد URI المحفوظ نصاً عند النجاح أو رسالة خطأ عربية عند الفشل.
+     */
+    suspend fun manualSave(
+        jobId: String,
+        kind: String,
+        fileName: String?,
+        onProgress: (Int) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val safeName = sanitizeFileName(fileName ?: "video-downloader")
+        val url = "${baseUrlProvider().trimEnd('/')}/api/file/$jobId"
+        val partFile = File(context.cacheDir, "manual_$jobId.part")
+        var lastError = "تعذر الاتصال بالخادم"
+
+        for (attempt in 1..3) {
+            try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 20_000
+                    readTimeout = 40_000
+                    setRequestProperty("X-Device-Id", deviceId)
+                    if (partFile.exists() && partFile.length() > 0) {
+                        setRequestProperty("Range", "bytes=${partFile.length()}-")
+                    }
+                }
+                val code = conn.responseCode
+                if (code !in 200..299 && code != 206) {
+                    lastError = when (code) {
+                        404 -> "الملف لم يعد متاحاً على الخادم — أعد التحليل والتحميل"
+                        410 -> "انتهت صلاحية الملف — أعد التحليل والتحميل"
+                        else -> "الخادم رد برمز $code — أعد المحاولة"
+                    }
+                    conn.disconnect()
+                    continue
+                }
+                val resuming = code == 206
+                val totalLen = conn.contentLengthLong
+                val input = BufferedInputStream(conn.inputStream, 64 * 1024)
+                val output = FileOutputStream(partFile, resuming)
+                var written = if (resuming) partFile.length() else 0L
+                val buffer = ByteArray(64 * 1024)
+                input.use { ins ->
+                    output.use { outs ->
+                        while (true) {
+                            if (!coroutineContext.isActive) {
+                                throw CancellationException("أُلغيت العملية")
+                            }
+                            val read = ins.read(buffer)
+                            if (read < 0) break
+                            outs.write(buffer, 0, read)
+                            written += read
+                            if (totalLen > 0) {
+                                onProgress(((written * 100) / totalLen).toInt().coerceIn(0, 99))
+                            }
+                        }
+                    }
+                }
+                if (totalLen > 0 && written < totalLen) {
+                    lastError = "انقطع نقل الملف — أعد المحاولة"
+                    continue
+                }
+                conn.disconnect()
+
+                // الملف مكتمل في cache — نقله إلى مكان نهائي مرئي للمستخدم
+                val finalUri = saveToPublicDownloads(partFile, safeName, kind)
+                partFile.delete()
+                onProgress(100)
+                return@withContext Result.success(finalUri)
+            } catch (e: CancellationException) {
+                return@withContext Result.failure(e)
+            } catch (e: Exception) {
+                lastError = if (partFile.length() > 0) "انقطع الاتصال — سيُستكمل تلقائياً" else "تعذر الاتصال بالخادم"
+            }
+            delay(2000)
+        }
+        Result.failure(Exception(lastError))
+    }
+
+    /** نقل الملف المكتمل إلى Download/VideoDownloader (MediaStore على 10+، مجلد التطبيق قبلها) */
+    private fun saveToPublicDownloads(partFile: File, name: String, kind: String): String {
+        val mime = if (kind == "audio") "audio/mpeg" else "video/mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/VideoDownloader")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val uri = resolver.insert(collection, values)
+                ?: throw Exception("تعذر إنشاء الملف في مجلد التنزيلات")
+            resolver.openOutputStream(uri)?.use { outs ->
+                partFile.inputStream().use { it.copyTo(outs) }
+            } ?: throw Exception("تعذر فتح الملف للكتابة")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return uri.toString()
+        }
+        // أندرويد 9 وأقدم — مجلد التطبيق الخاص (بلا أذونات ولا تعارض)
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "VideoDownloader")
+        dir.mkdirs()
+        val dest = File(dir, name)
+        partFile.copyTo(dest, overwrite = true)
+        return Uri.fromFile(dest).toString()
     }
 
     // ═══════════ أدوات خاصة ═══════════
