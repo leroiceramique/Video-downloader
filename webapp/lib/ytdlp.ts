@@ -316,8 +316,11 @@ export async function downloadMedia(
     if (parts.length >= 3) {
       const percent = parseFloat(parts[0].replace("%", "").trim());
       if (!isNaN(percent)) {
+        // التقرير كعدد صحيح — تطبيق أندرويد يقرأ progress كعدد صحيح
+        // (كان يرسل 35.8 فينهار تحليل JSON برسالة
+        //  Unexpected symbol '.' in numeric literal at path: $.job.progress)
         onProgress({
-          percent: Math.min(100, Math.max(0, percent)),
+          percent: Math.round(Math.min(100, Math.max(0, percent))),
           speedText: parts[1].trim() === "Unknown" ? "" : parts[1].trim(),
           etaText: parts[2].trim() === "Unknown" ? "" : parts[2].trim(),
         });
@@ -341,7 +344,7 @@ export async function downloadMedia(
               const percent = parseFloat(parts[0].replace("%", "").trim());
               if (!isNaN(percent)) {
                 onProgress({
-                  percent: Math.min(100, Math.max(0, percent)),
+                  percent: Math.round(Math.min(100, Math.max(0, percent))),
                   speedText: parts[1].trim() === "Unknown" ? "" : parts[1].trim(),
                   etaText: parts[2].trim() === "Unknown" ? "" : parts[2].trim(),
                 });
