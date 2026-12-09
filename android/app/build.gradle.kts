@@ -13,25 +13,37 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.3.1"
 
-        // ═══════════════════════════════════════════════════════
+        // ═══════════════════════════════════════════════════════════
         // الإعدادات المهمة — عدّل قبل البناء:
-        // 1) API_BASE_URL: رابط خدمة Render الموحدة (الويب + البوت)
-        // 2) ADMOB_REWARDED_ID: وحدة الإعلان المكافئ الحقيقية من AdMob
-        // 3) كود Adsterra/PropellerAds يُلصق من داخل التطبيق:
-        //    الإعدادات المخفية (7 نقرات على العنوان + PIN) ← كود الإعلان
-        // ═══════════════════════════════════════════════════════
+        // 1) API_BASE_URL: رابط تطبيق الويب المنشور على Render
+        // 2) ADMOB_REWARDED_ID: وحدة الإعلان المكافئ من حساب AdMob
+        // ═══════════════════════════════════════════════════════════
         buildConfigField("String", "API_BASE_URL", "\"https://video-downloader-1-938d.onrender.com\"")
         buildConfigField(
             "String",
             "ADMOB_REWARDED_ID",
             "\"ca-app-pub-4923241032495065/2823089860\""
         )
-        // معرّف تطبيق AdMob الحقيقي من حساب المالك
+        // معرّف تطبيق AdMob — استبدله بمعرّفك الحقيقي عند التسجيل
         manifestPlaceholders["ADMOB_APP_ID"] =
             "ca-app-pub-4923241032495065~4696116725"
+    }
+
+    signingConfigs {
+        create("release") {
+            // يوقّع فقط عند وجود ملف المفتاح محلياً (لا يُرفع إلى المستودع) —
+            // في CI يبقى الإخراج غير موقّع ويعمل البناء كالمعتاد
+            val ksFile = file("../keystore/release.keystore")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = "snagload2024"
+                keyAlias = "videodownloader"
+                keyPassword = "snagload2024"
+            }
+        }
     }
 
     buildTypes {
@@ -42,6 +54,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (file("../keystore/release.keystore").exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
