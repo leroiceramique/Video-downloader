@@ -33,9 +33,10 @@ export const CONFIG = {
   // مهلة التحميل الواحد
   DOWNLOAD_TIMEOUT_SEC: 900,
 
-  // الجودات المعروضة للفيديو والصوت
-  VIDEO_HEIGHTS: [1080, 720, 480, 360] as number[],
-  AUDIO_BR: [320, 128] as number[],
+  // الجودات المعروضة للفيديو والصوت — قائمة موسّعة بطلب «خيارات كثيرة»:
+  // تُعرض كأزرار فقط إن كانت متاحة فعلاً للرابط (عالية: 4K ثم 2K ثم 1080p…)
+  VIDEO_HEIGHTS: [2160, 1440, 1080, 720, 480, 360, 240] as number[],
+  AUDIO_BR: [320, 192, 128] as number[],
 
   // وضع المعاينة التجريبي (بيئة التطوير فقط — انظر .env.example)
   DEMO_FALLBACK: process.env.DEMO_FALLBACK === "1",
