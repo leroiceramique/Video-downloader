@@ -31,7 +31,6 @@ export function detectPlatform(url: string): string {
 }
 
 // محارف غير مرئية تلصق أحياناً مع روابط النسخ (اتجاه النص، صفر العرض…)
-// + محارف التحكم غير المطبوعة (لا تشمل المسافات العادية ولا السطر الجديد)
 const INVISIBLE_RE =
   /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]/g;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"'`]+/i;
@@ -102,7 +101,7 @@ export function safeHeight(h: unknown): number | null {
 }
 
 export function safeAbr(a: unknown): number | null {
-  const allowed = [320, 128];
+  const allowed = [320, 192, 128];
   const n = Number(a);
   return allowed.includes(n) ? n : null;
 }
