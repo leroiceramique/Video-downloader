@@ -31,10 +31,13 @@ export function detectPlatform(url: string): string {
 }
 
 // محارف غير مرئية تلصق أحياناً مع روابط النسخ (اتجاه النص، صفر العرض…)
-const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]/g;
+// + محارف التحكم غير المطبوعة (لا تشمل المسافات العادية ولا السطر الجديد)
+const INVISIBLE_RE =
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00AD]/g;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"'`]+/i;
 const BARE_HOST_RE = /^(www\.)?[\w-]+(\.[\w-]{2,})+/i;
-const TRAILING_PUNCT_RE = /[)\]}>,.;:!?'»…]+$/;
+// علامات الترقيم اللاصقة — تشمل الفواصل العربية «،» و«؟»
+const TRAILING_PUNCT_RE = /[)\]}>,.;:!?'»…،؟!]+$/;
 
 /**
  * استخراج الرابط من أي نص ملصوق — يصلح مشكلة «رابط غير صالح»
