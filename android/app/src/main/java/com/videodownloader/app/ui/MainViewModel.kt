@@ -16,6 +16,7 @@ import com.videodownloader.app.data.local.HistoryItem
 import com.videodownloader.app.data.repo.DownloaderRepository
 import com.videodownloader.app.util.extractUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var lastAnalyzedUrl: String? = null
     private var pendingRequest: DownloadRequest? = null
     private var currentJobId: String? = null
+    private var pollJobHandle: Job? = null
 
     init {
         refreshQuota()
@@ -216,7 +218,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun followJob(jobId: String) {
         currentJobId = jobId
-        viewModelScope.launch {
+        pollJobHandle?.cancel()
+        pollJobHandle = viewModelScope.launch {
             try {
                 val finalJob = repository().pollJob(jobId) { state ->
                     _job.value = when (state.status) {
@@ -341,8 +344,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** يُستدعى بعد إتمام مشاهدة الإعلان (AdMob أو العدّاد الاحتياطي) */
-    fun onAdCompleted() {
-        appCtx.adManager.markFallbackShown()
+    fun onAdCompleted(fromAdMob: Boolean = false) {
+        if (!fromAdMob) {
+            appCtx.adManager.markFallbackShown()
+        }
         viewModelScope.launch {
             val resp = repository().claimAdReward()
             if (resp.ok) {
@@ -365,6 +370,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelJob() {
         val id = currentJobId ?: return
+        pollJobHandle?.cancel()
+        pollJobHandle = null
         viewModelScope.launch { repository().cancelJob(id) }
         _job.value = JobPhase.None
         currentJobId = null

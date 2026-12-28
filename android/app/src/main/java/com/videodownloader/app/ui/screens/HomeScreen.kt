@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -156,11 +157,17 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
         }
         val adManager = (context.applicationContext as DownloaderApp).adManager
         val activity = context.findActivity()
+        var earned = false
         val showed = activity != null && adManager.canShowNow() &&
             adManager.tryShow(
                 activity,
-                onEarned = { vm.onAdCompleted() },
-                onDismissed = { showAdDialog = true }
+                onEarned = {
+                    earned = true
+                    vm.onAdCompleted(fromAdMob = true)
+                },
+                onDismissed = {
+                    if (!earned) showAdDialog = true
+                }
             )
         if (!showed) showAdDialog = true
     }
@@ -322,7 +329,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
             busy = adBusy,
             onComplete = {
                 adBusy = true
-                vm.onAdCompleted()
+                vm.onAdCompleted(fromAdMob = false)
             },
             onDismiss = {
                 showAdDialog = false
