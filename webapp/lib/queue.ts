@@ -147,31 +147,29 @@ function runWorker() {
   if (g2.__vdWorker) return;
   g2.__vdWorker = true;
   const pump = () => {
-    if (active >= CONFIG.MAX_CONCURRENT_DOWNLOADS || !queue.length) {
+    while (active < CONFIG.MAX_CONCURRENT_DOWNLOADS && queue.length) {
+      const id = queue.shift()!;
+      const job = jobs.get(id);
+      if (!job) continue;
+      active = g.__vdActive = active + 1;
+      recomputePositions();
+      processJob(job)
+        .catch((e) => {
+          job.status = "failed";
+          job.error = e instanceof Error ? e.message : String(e);
+          job.finishedAt = Date.now();
+          // فشل خارق عن إرادة المستخدم → استرجاع المحاولة
+          refundAttempt(job.deviceId);
+        })
+        .finally(() => {
+          active = g.__vdActive = active - 1;
+          cleanupJobDir(job);
+          pump();
+        });
+    }
+    if (active === 0 && !queue.length) {
       g2.__vdWorker = false;
-      return;
     }
-    const id = queue.shift()!;
-    const job = jobs.get(id);
-    if (!job) {
-      pump();
-      return;
-    }
-    active = g.__vdActive = active + 1;
-    recomputePositions();
-    processJob(job)
-      .catch((e) => {
-        job.status = "failed";
-        job.error = e instanceof Error ? e.message : String(e);
-        job.finishedAt = Date.now();
-        // فشل خارق عن إرادة المستخدم → استرجاع المحاولة
-        refundAttempt(job.deviceId);
-      })
-      .finally(() => {
-        active = g.__vdActive = active - 1;
-        cleanupJobDir(job);
-        pump();
-      });
   };
   pump();
 }
@@ -204,7 +202,7 @@ async function processJob(job: Job) {
     const selector =
       job.kind === "video"
         ? job.height && job.height > 0
-          ? `bestvideo[height<=${job.height}][ext=mp4]+bestaudio/best[height<=${job.height}]/best`
+          ? `bestvideoeight<=${job.height}][ext=mp4]+bestaudio/besteight<=${job.height}]/best`
           : "bestvideo[ext=mp4]+bestaudio/best"
         : "bestaudio/best";
     outPath = await downloadMedia(

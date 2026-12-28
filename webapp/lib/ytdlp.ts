@@ -199,7 +199,7 @@ function buildInfo(info: any): VideoInfo {
       height: found,
       ext: "mp4",
       sizeBytes: size,
-      selector: `bestvideo[height<=${found}][ext=mp4]+bestaudio/best[height<=${found}]/best[height<=${found}]`,
+      selector: `bestvideoeight<=${found}][ext=mp4]+bestaudio/besteight<=${found}]/besteight<=${found}]`,
     });
     byHeight.delete(found);
   }
@@ -293,11 +293,9 @@ export async function downloadMedia(
     "--no-mtime",
   ];
 
+  args.push("--no-check-certificates");
   if (kind === "video") {
     args.push("--merge-output-format", "mp4");
-    if (CONFIG.YTDLP_COOKIES_FILE) {
-      args.push("--cookies", CONFIG.YTDLP_COOKIES_FILE);
-    }
   } else {
     // تحويل MP3 عبر ffmpeg
     args.push(
@@ -330,9 +328,7 @@ export async function downloadMedia(
 
   // إعادة محاولة ذكية عند حجب التحقق الآلي أثناء التحميل
   if (code !== 0 && isBotCheck(stderr)) {
-    const retryArgs = args.filter(
-      (a, i) => !(a === url && i === args.length - 1)
-    );
+    const retryArgs = args.slice(0, -1);
     const retry = await run(
       [...retryArgs, ...botCheckWorkaroundArgs(), url],
       CONFIG.DOWNLOAD_TIMEOUT_SEC * 1000,
@@ -365,7 +361,13 @@ export async function downloadMedia(
   const fs = await import("fs");
   const files = fs
     .readdirSync(workDir)
-    .filter((f) => !f.endsWith(".info.json") && !f.endsWith(".part"));
+    .filter(
+      (f) =>
+        !f.endsWith(".info.json") &&
+        !f.endsWith(".part") &&
+        !f.endsWith(".ytdl") &&
+        !f.endsWith(".temp")
+    );
   if (!files.length) throw new Error("لم يُنتج yt-dlp أي ملف — أعد المحاولة");
   const picked = files
     .map((f) => ({
