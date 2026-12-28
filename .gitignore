@@ -7,3 +7,10 @@ build/
 /captures
 .externalNativeBuild
 .cxx
+
+# Python / Bot
+__pycache__/
+*.pyc
+.env
+/tmp/
+*.egg-info/
