@@ -199,7 +199,7 @@ function buildInfo(info: any): VideoInfo {
       height: found,
       ext: "mp4",
       sizeBytes: size,
-      selector: `bestvideoeight<=${found}][ext=mp4]+bestaudio/besteight<=${found}]/besteight<=${found}]`,
+      selector: `bestvideo[height<=${found}][ext=mp4]+bestaudio/best[height<=${found}]/best[height<=${found}]`,
     });
     byHeight.delete(found);
   }

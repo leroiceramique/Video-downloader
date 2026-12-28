@@ -202,7 +202,7 @@ async function processJob(job: Job) {
     const selector =
       job.kind === "video"
         ? job.height && job.height > 0
-          ? `bestvideoeight<=${job.height}][ext=mp4]+bestaudio/besteight<=${job.height}]/best`
+          ? `bestvideo[height<=${job.height}][ext=mp4]+bestaudio/best[height<=${job.height}]/best`
           : "bestvideo[ext=mp4]+bestaudio/best"
         : "bestaudio/best";
     outPath = await downloadMedia(
