@@ -70,21 +70,23 @@ class DownloaderRepository(
     }
 
     suspend fun startDownload(request: DownloadRequest): StartResult {
-        val resp = api().startDownload(request)
-
-        // 402 — نفدت المحاولات: المطلوب مشاهدة إعلان (ليس خطأ شبكة)
-        if (resp.code() == 402) {
-            val parsed = decodeErrorBody(resp.errorBody()?.string())
-            return StartResult.NeedAd(parsed?.quota)
-        }
-
         return try {
+            val resp = api().startDownload(request)
+
+            // 402 — نفدت المحاولات: المطلوب مشاهدة إعلان (ليس خطأ شبكة)
+            if (resp.code() == 402) {
+                val parsed = decodeErrorBody(resp.errorBody()?.string())
+                return StartResult.NeedAd(parsed?.quota)
+            }
+
             val body = ApiClient.unwrap(resp)
             if (body.ok && !body.jobId.isNullOrBlank()) {
                 StartResult.Started(body.jobId!!, body.position ?: 0)
             } else {
                 StartResult.Failed(body.error ?: "تعذر بدء التحميل")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             StartResult.Failed(e.message ?: "تعذر بدء التحميل")
         }
@@ -94,19 +96,25 @@ class DownloaderRepository(
 
     /** يعيد الاستجابة كما هي — الفحص (ok/error) مسؤولية المستدعي */
     suspend fun claimAdReward(): AdRewardResponse {
-        val resp = api().claimAdReward(
-            com.videodownloader.app.data.AdRewardRequest(deviceId)
-        )
-        // 429: فاصل زمني بين الإعلانات أو بلوغ السقف اليومي — جسم عربي قابل للقراءة
-        if (!resp.isSuccessful) {
-            val parsed = decodeAdError(resp.errorBody()?.string())
-            return parsed ?: AdRewardResponse(
-                ok = false,
-                error = "تعذر التحقق من المكافأة (${resp.code()})"
+        return try {
+            val resp = api().claimAdReward(
+                com.videodownloader.app.data.AdRewardRequest(deviceId)
             )
+            // 429: فاصل زمني بين الإعلانات أو بلوغ السقف اليومي — جسم عربي قابل للقراءة
+            if (!resp.isSuccessful) {
+                val parsed = decodeAdError(resp.errorBody()?.string())
+                return parsed ?: AdRewardResponse(
+                    ok = false,
+                    error = "تعذر التحقق من المكافأة (${resp.code()})"
+                )
+            }
+            resp.body()
+                ?: AdRewardResponse(ok = false, error = "استجابة فارغة من الخادم")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AdRewardResponse(ok = false, error = "تعذر الاتصال بالخادم — أعد المحاولة")
         }
-        return resp.body()
-            ?: AdRewardResponse(ok = false, error = "استجابة فارغة من الخادم")
     }
 
     // ═══════════ متابعة حالة المهمة حتى النهاية ═══════════
@@ -148,9 +156,10 @@ class DownloaderRepository(
     fun enqueueSave(jobId: String, kind: String, fileName: String?, attempt: Int = 1): SaveHandle {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val base = sanitizeFileName(fileName ?: "video-downloader")
-        val ext = base.substringAfterLast('.', "mp4")
-        val stem = base.removeSuffix(".$ext")
-        val safeName = if (attempt <= 1) base else "$stem($attempt).$ext"
+        val dot = base.lastIndexOf('.')
+        val ext = if (dot > 0) base.substring(dot + 1) else if (kind == "audio") "mp3" else "mp4"
+        val stem = if (dot > 0) base.substring(0, dot) else base
+        val safeName = if (attempt <= 1) "$stem.$ext" else "$stem($attempt).$ext"
         val url = "${baseUrlProvider().trimEnd('/')}/api/file/$jobId"
         val request = DownloadManager.Request(Uri.parse(url))
             .setTitle(safeName)
@@ -173,14 +182,18 @@ class DownloaderRepository(
     /** مراقبة تقدّم حفظ الملف في مجلد التنزيلات */
     fun observeSave(dmId: Long) = flow {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        var missingPolls = 0
         while (true) {
             var status = DownloadManager.STATUS_PENDING
             var percent = 0
             var uri: String? = null
             var reason = 0
+            var found = false
             val cursor: Cursor? = dm.query(DownloadManager.Query().setFilterById(dmId))
             cursor?.use {
                 if (it.moveToFirst()) {
+                    found = true
+                    missingPolls = 0
                     status = it.getInt(
                         it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
                     )
@@ -201,6 +214,13 @@ class DownloaderRepository(
                             it.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)
                         )
                     }
+                }
+            }
+            if (!found) {
+                missingPolls += 1
+                if (missingPolls >= 5) {
+                    emit(SaveProgress(DownloadManager.STATUS_FAILED, percent, null, 0))
+                    return@flow
                 }
             }
             emit(SaveProgress(status, percent, uri, reason))
@@ -263,6 +283,12 @@ class DownloaderRepository(
                     }
                 }
                 val code = conn.responseCode
+                if (code == 416) {
+                    partFile.delete()
+                    conn.disconnect()
+                    lastError = "إعادة التحميل من البداية…"
+                    continue
+                }
                 if (code !in 200..299 && code != 206) {
                     lastError = when (code) {
                         404 -> "الملف لم يعد متاحاً على الخادم — أعد التحليل والتحميل"
@@ -273,10 +299,12 @@ class DownloaderRepository(
                     continue
                 }
                 val resuming = code == 206
-                val totalLen = conn.contentLengthLong
+                val existingBytes = if (resuming) partFile.length() else 0L
+                val contentLen = conn.contentLengthLong
+                val expectedTotal = if (contentLen > 0) existingBytes + contentLen else -1L
                 val input = BufferedInputStream(conn.inputStream, 64 * 1024)
                 val output = FileOutputStream(partFile, resuming)
-                var written = if (resuming) partFile.length() else 0L
+                var written = existingBytes
                 val buffer = ByteArray(64 * 1024)
                 input.use { ins ->
                     output.use { outs ->
@@ -288,13 +316,13 @@ class DownloaderRepository(
                             if (read < 0) break
                             outs.write(buffer, 0, read)
                             written += read
-                            if (totalLen > 0) {
-                                onProgress(((written * 100) / totalLen).toInt().coerceIn(0, 99))
+                            if (expectedTotal > 0) {
+                                onProgress(((written * 100) / expectedTotal).toInt().coerceIn(0, 99))
                             }
                         }
                     }
                 }
-                if (totalLen > 0 && written < totalLen) {
+                if (expectedTotal > 0 && written < expectedTotal) {
                     lastError = "انقطع نقل الملف — أعد المحاولة"
                     continue
                 }

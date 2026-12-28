@@ -30,9 +30,8 @@ object ApiClient {
 
     /** يعيد خدمة Retrofit مخبأة حسب عنوان الخادم */
     fun service(baseUrl: String, deviceId: String): ApiService {
-        cached?.let { (url, svc) -> if (url == baseUrl) return svc }
-
         val normalized = if (baseUrl.endsWith('/')) baseUrl else "$baseUrl/"
+        cached?.let { (url, svc) -> if (url == normalized) return svc }
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)   // التحليل قد يستغرق حتى 45 ثانية
