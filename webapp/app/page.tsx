@@ -2,6 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdModal from "@/components/AdModal";
+import {
+  IconAlert,
+  IconBolt,
+  IconCheckCircle,
+  IconClock,
+  IconDownload,
+  IconGift,
+  IconHistory,
+  IconInfo,
+  IconLink,
+  IconMoon,
+  IconMusic,
+  IconRefresh,
+  IconSearch,
+  IconSun,
+  IconUser,
+  IconVideo,
+  PlatformMark,
+} from "@/components/icons";
 import { CONFIG } from "@/lib/config";
 
 // ═══════════════════════════════════════════════════════════════
@@ -58,21 +77,26 @@ interface HistoryEntry {
   url: string;
 }
 
-const PLATFORM_ICONS: Record<string, string> = {
-  YouTube: "▶️",
-  "Twitter/X": "𝕏",
-  Instagram: "📸",
-  TikTok: "🎵",
-  Facebook: "📘",
-  Dailymotion: "🎬",
-  Vimeo: "🎥",
-  Reddit: "👽",
-  Pinterest: "📌",
-  Snapchat: "👻",
-  Twitch: "🎮",
-  SoundCloud: "🔊",
-  أخرى: "🌐",
-};
+const PLATFORMS = [
+  "YouTube",
+  "TikTok",
+  "Instagram",
+  "Twitter/X",
+  "Facebook",
+  "SoundCloud",
+  "Twitch",
+  "Reddit",
+  "Pinterest",
+  "Dailymotion",
+  "Vimeo",
+  "أخرى",
+];
+
+const HERO_FEATURES = [
+  "محاولة مجانية كل 24 ساعة",
+  "بدون حساب أو تسجيل",
+  `حتى ${CONFIG.MAX_FILE_SIZE_MB} ميجابايت للملف`,
+];
 
 function fmtBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "الحجم غير معروف";
@@ -336,11 +360,24 @@ export default function Home() {
   const videoFormats = video?.formats.filter((f) => f.kind === "video") ?? [];
   const audioFormats = video?.formats.filter((f) => f.kind === "audio") ?? [];
 
+  const jobStatus =
+    job?.status === "queued"
+      ? { label: "في الطابور", tone: "info" }
+      : job?.status === "downloading" || job?.status === "processing"
+      ? { label: "جاري التحميل", tone: "accent" }
+      : job?.status === "ready" || job?.status === "delivered"
+      ? { label: "اكتمل", tone: "ok" }
+      : job?.status === "failed"
+      ? { label: "فشل", tone: "error" }
+      : { label: "", tone: "" };
+
   return (
     <div className="container">
       <header>
         <div className="brand">
-          <span className="logo">⬇️</span>
+          <span className="logo">
+            <IconDownload size={22} />
+          </span>
           <span>SnagLoad</span>
         </div>
         <div className="header-actions">
@@ -349,7 +386,7 @@ export default function Home() {
             <span>{quotaText}</span>
           </div>
           <button className="theme-btn" onClick={toggleTheme} title="تبديل الوضع">
-            {theme === "dark" ? "☀️" : "🌙"}
+            {theme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
           </button>
         </div>
       </header>
@@ -358,10 +395,13 @@ export default function Home() {
         <h1>حمّل أي فيديو من أي منصة</h1>
         <p>
           الصق الرابط فقط — اختر جودة الفيديو أو استخرج الصوت MP3،
-          من يوتيوب وتيك توك وانستغرام وأكثر. محاولتك الأولى مجانية كل يوم.
+          من يوتيوب وتيك توك وانستغرام وأكثر.
         </p>
 
         <div className="url-box">
+          <span className="url-icon">
+            <IconLink size={18} />
+          </span>
           <input
             type="url"
             dir="ltr"
@@ -371,27 +411,45 @@ export default function Home() {
             onKeyDown={(e) => e.key === "Enter" && analyze()}
             disabled={analyzing}
           />
-          <button className="btn btn-primary" onClick={analyze} disabled={analyzing || !url.trim()}>
+          <button
+            className="btn btn-primary"
+            onClick={analyze}
+            disabled={analyzing || !url.trim()}
+          >
             {analyzing ? (
               <>
                 <span className="spinner" /> جاري التحليل
               </>
             ) : (
-              "تحليل الرابط"
+              <>
+                <IconSearch size={17} /> تحليل الرابط
+              </>
             )}
           </button>
         </div>
 
+        <div className="hero-features">
+          {HERO_FEATURES.map((f) => (
+            <span key={f} className="feature-pill">
+              <IconCheckCircle size={14} /> {f}
+            </span>
+          ))}
+        </div>
+
         <div className="platforms">
-          {Object.entries(PLATFORM_ICONS).map(([name, icon]) => (
+          {PLATFORMS.map((name) => (
             <span key={name} className="chip">
-              {icon} {name}
+              <PlatformMark name={name} size={16} /> {name}
             </span>
           ))}
         </div>
       </section>
 
-      {error && <div className="alert error">⚠️ {error}</div>}
+      {error && (
+        <div className="alert error">
+          <IconAlert size={18} /> {error}
+        </div>
+      )}
 
       {/* ═══ نتيجة التحليل ═══ */}
       {video && (
@@ -401,23 +459,37 @@ export default function Home() {
               // eslint-disable-next-line @next/next/no-img-element
               <img className="video-thumb" src={video.thumbnail} alt="" referrerPolicy="no-referrer" />
             ) : (
-              <div className="video-thumb" />
+              <div className="video-thumb empty" />
             )}
             <div className="video-meta">
               <h3>{video.title}</h3>
               <div className="sub">
-                <span>{PLATFORM_ICONS[video.platform] ?? "🌐"} {video.platform || "منصة"}</span>
-                {video.uploader && <span>👤 {video.uploader}</span>}
-                {video.durationSec && <span>⏱ {fmtDuration(video.durationSec)}</span>}
+                <span className="meta-item">
+                  <PlatformMark name={video.platform || "أخرى"} size={15} />
+                  {video.platform || "منصة"}
+                </span>
+                {video.uploader && (
+                  <span className="meta-item">
+                    <IconUser size={14} /> {video.uploader}
+                  </span>
+                )}
+                {video.durationSec ? (
+                  <span className="meta-item">
+                    <IconClock size={14} /> {fmtDuration(video.durationSec)}
+                  </span>
+                ) : null}
               </div>
             </div>
           </div>
 
           {demo && (
             <div className="demo-banner">
-              🧪 وضع المعاينة التجريبي: بيانات توضيحية لأن هذه البيئة لا تصل
-              للمنصات مباشرة. على الخادم الحقيقي ستظهر معلومات الفيديو الفعلية.
-              {demoReason && ` السبب: ${demoReason}`}
+              <IconInfo size={16} />
+              <span>
+                وضع المعاينة التجريبي: بيانات توضيحية لأن هذه البيئة لا تصل
+                للمنصات مباشرة. على الخادم الحقيقي ستظهر معلومات الفيديو الفعلية.
+                {demoReason && ` السبب: ${demoReason}`}
+              </span>
             </div>
           )}
 
@@ -427,14 +499,14 @@ export default function Home() {
               onClick={() => setTab("video")}
               disabled={!videoFormats.length}
             >
-              🎬 فيديو {videoFormats.length ? `(${videoFormats.length})` : ""}
+              <IconVideo size={16} /> فيديو {videoFormats.length ? `(${videoFormats.length})` : ""}
             </button>
             <button
               className={`tab ${tab === "audio" ? "active" : ""}`}
               onClick={() => setTab("audio")}
               disabled={!audioFormats.length}
             >
-              🎧 صوت MP3 {audioFormats.length ? `(${audioFormats.length})` : ""}
+              <IconMusic size={16} /> صوت MP3 {audioFormats.length ? `(${audioFormats.length})` : ""}
             </button>
           </div>
 
@@ -442,7 +514,7 @@ export default function Home() {
             <div key={f.label} className="fmt-row">
               <div className="fmt-info">
                 <span className={`fmt-icon ${f.kind}`}>
-                  {f.kind === "video" ? "🎬" : "🎵"}
+                  {f.kind === "video" ? <IconVideo size={17} /> : <IconMusic size={17} />}
                 </span>
                 <div>
                   <div className="fmt-name">{f.label}</div>
@@ -453,7 +525,7 @@ export default function Home() {
                 className="btn btn-primary"
                 onClick={() => startDownload(f.kind, f)}
               >
-                تحميل
+                <IconDownload size={15} /> تحميل
               </button>
             </div>
           ))}
@@ -461,26 +533,25 @@ export default function Home() {
       )}
 
       {/* ═══ حالة التحميل ═══ */}
-      {job && job.status !== "delivered" && (
-        <div className="card">
-          <div className="section-title">
-            {job.status === "queued"
-              ? "⏳ في الطابور"
-              : job.status === "downloading" || job.status === "processing"
-              ? "⬇️ جاري التحميل"
-              : job.status === "ready"
-              ? "✅ جاهز"
-              : job.status === "failed"
-              ? "❌ فشل"
-              : "📦 تم التسليم"}
+      {job && (
+        <div className={`card job-card tone-${jobStatus.tone}`}>
+          <div className="job-head">
+            <div className={`status-pill tone-${jobStatus.tone}`}>
+              {jobStatus.tone === "ok" && <IconCheckCircle size={15} />}
+              {jobStatus.tone === "error" && <IconAlert size={15} />}
+              {jobStatus.tone === "info" && <IconClock size={15} />}
+              {jobStatus.tone === "accent" && <IconDownload size={15} />}
+              {jobStatus.label}
+            </div>
+            <p className="job-title">
+              {job.title} — {job.formatLabel}
+            </p>
           </div>
-          <p style={{ color: "var(--text-dim)", fontSize: "0.88rem" }}>
-            {job.title} — {job.formatLabel}
-          </p>
 
           {job.status === "queued" && (
             <div className="alert info">
-              موقعك في الطابور: {job.position + 1} — سيبدأ التحميل تلقائياً
+              <IconClock size={17} /> موقعك في الطابور: {job.position + 1} — سيبدأ
+              التحميل تلقائياً
             </div>
           )}
 
@@ -490,19 +561,36 @@ export default function Home() {
                 <div className="progress-fill" style={{ width: `${job.progress}%` }} />
               </div>
               <div className="progress-meta">
-                <span>{Math.round(job.progress)}%</span>
+                <span className="progress-pct">{Math.round(job.progress)}%</span>
                 <span>
-                  {job.speedText && `⚡ ${job.speedText}`}{" "}
-                  {job.etaText && `· متبقي ${job.etaText}`}
+                  {job.speedText && (
+                    <>
+                      <IconBolt size={13} className="inline-icon" /> {job.speedText}
+                    </>
+                  )}
+                  {job.etaText && ` · متبقي ${job.etaText}`}
                 </span>
               </div>
             </div>
           )}
 
-          {job.status === "ready" && (
-            <a className="btn btn-primary" href={`/api/file/${job.id}`} style={{ display: "inline-block", marginTop: 10, textDecoration: "none" }}>
-              ⬇️ حفظ الملف الآن
-            </a>
+          {(job.status === "ready" || job.status === "delivered") && (
+            <div className="success-box">
+              <IconCheckCircle size={22} />
+              <div>
+                <strong>{job.status === "ready" ? "الملف جاهز" : "تم تحميل الملف بنجاح"}</strong>
+                <p>
+                  {job.status === "ready"
+                    ? "بدأ التنزيل تلقائياً — إن لم يبدأ اضغط الزر أدناه"
+                    : "وجدته في مجلد التنزيلات لديك"}
+                </p>
+              </div>
+              {job.status === "ready" && (
+                <a className="btn btn-primary" href={`/api/file/${job.id}`}>
+                  <IconDownload size={15} /> حفظ الملف الآن
+                </a>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -510,9 +598,14 @@ export default function Home() {
       {/* ═══ سجل التحميلات ═══ */}
       {history.length > 0 && (
         <div className="card">
-          <div className="section-title">🕘 سجل التحميلات — آخر 10</div>
+          <div className="section-title">
+            <IconHistory size={17} /> سجل التحميلات — آخر 10
+          </div>
           {history.map((h, i) => (
             <div key={i} className="history-item">
+              <span className="h-mark">
+                <PlatformMark name={h.platform || "أخرى"} size={15} />
+              </span>
               <div className="h-info">
                 <div className="h-title">{h.title}</div>
                 <div className="h-sub">
@@ -534,7 +627,7 @@ export default function Home() {
                   window.scrollTo({ top: 0, behavior: "smooth" });
                 }}
               >
-                تحميل مجدداً
+                <IconRefresh size={14} /> تحميل مجدداً
               </button>
             </div>
           ))}
@@ -543,8 +636,10 @@ export default function Home() {
 
       {/* ═══ معلومات النظام ═══ */}
       <div className="card">
-        <div className="section-title">🎁 كيف يعمل نظام المحاولات؟</div>
-        <p style={{ color: "var(--text-dim)", fontSize: "0.9rem" }}>
+        <div className="section-title">
+          <IconGift size={17} /> كيف يعمل نظام المحاولات؟
+        </div>
+        <p className="muted">
           محاولة واحدة مجانية كل 24 ساعة لكل جهاز. بعدها، كل محاولة إضافية
           تُفتح بمشاهدة إعلان قصير ({CONFIG.AD_DURATION_SEC} ثانية) — بدون
           حسابات ولا اشتراكات. الحد الأقصى للملف {CONFIG.MAX_FILE_SIZE_MB} ميجابايت،
@@ -553,12 +648,18 @@ export default function Home() {
       </div>
 
       <footer>
-        <div>
-          <strong>SnagLoad</strong> — محرك yt-dlp مفتوح المصدر · حد الملف{" "}
-          {CONFIG.MAX_FILE_SIZE_MB}MB · طابور متزامن {CONFIG.MAX_CONCURRENT_DOWNLOADS}
+        <div className="footer-brand">
+          <span className="logo small">
+            <IconDownload size={15} />
+          </span>
+          <strong>SnagLoad</strong>
+        </div>
+        <div className="footer-meta">
+          محرك yt-dlp مفتوح المصدر · حد الملف {CONFIG.MAX_FILE_SIZE_MB}MB ·
+          طابور متزامن {CONFIG.MAX_CONCURRENT_DOWNLOADS}
         </div>
         <div className="note">
-          ⚖️ استخدم الأداة للمحتوى المسموح بتحميله فقط، واحترم حقوق أصحاب
+          استخدم الأداة للمحتوى المسموح بتحميله فقط، واحترم حقوق أصحاب
           المحتوى وشروط المنصات.
         </div>
       </footer>

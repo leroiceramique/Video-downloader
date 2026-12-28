@@ -11,6 +11,7 @@
 // ═══════════════════════════════════════════════════════════════
 
 import { useEffect, useState } from "react";
+import { IconPlay, IconCheck } from "@/components/icons";
 import { CONFIG } from "@/lib/config";
 
 interface AdModalProps {
@@ -55,7 +56,9 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
   return (
     <div className="ad-overlay" onClick={busy ? undefined : onClose}>
       <div className="ad-modal" onClick={(e) => e.stopPropagation()}>
-        <h3>🎬 مشاهدة إعلان</h3>
+        <h3>
+          <IconPlay size={16} /> مشاهدة إعلان
+        </h3>
         <p className="hint">
           أكمل مشاهدة الإعلان لتحصل على محاولة تحميل إضافية فوراً
         </p>
@@ -74,7 +77,11 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
                 المكافأة تُمنح من الخادم بعد اكتمال العداد.
               </p>
               {!done && <div className="ad-count">{seconds} ث</div>}
-              {done && <div className="ad-count">✓ اكتمل</div>}
+              {done && (
+                <div className="ad-count">
+                  <IconCheck size={18} /> اكتمل
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -95,7 +102,9 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
                 <span className="spinner" /> جاري التحقق
               </>
             ) : claimed ? (
-              "✓ تم منح المحاولة"
+              <>
+                <IconCheck size={16} /> تم منح المحاولة
+              </>
             ) : done ? (
               "احصل على محاولتك"
             ) : (
