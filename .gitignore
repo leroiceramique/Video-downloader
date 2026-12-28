@@ -1,5 +1,9 @@
-__pycache__/
-*.pyc
-.env
-/tmp/
-*.egg-info/
+*.iml
+.gradle/
+/local.properties
+.idea/
+.DS_Store
+build/
+/captures
+.externalNativeBuild
+.cxx
