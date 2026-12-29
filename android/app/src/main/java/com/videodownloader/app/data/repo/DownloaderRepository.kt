@@ -8,7 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.videodownloader.app.data.AdConfigResponse
 import com.videodownloader.app.data.AdRewardResponse
+import com.videodownloader.app.data.AdSessionRequest
+import com.videodownloader.app.data.AdSessionResponse
 import com.videodownloader.app.data.AnalyzeBody
 import com.videodownloader.app.data.AnalyzeResponse
 import com.videodownloader.app.data.ApiException
@@ -46,17 +49,44 @@ class DownloaderRepository(
 
     private fun api(): ApiService = ApiClient.service(baseUrlProvider(), deviceId)
 
+    // ═══════════ إعادة المحاولة مع backoff — مقاومة الإقلاع البارد ═══════════
+    // خادم Render المجاني يحتاج ~50 ثانية عند الاستيقاظ؛ الفشل الشبكي
+    // الوحيد (IOException) يعاد مرة واحدة بعد تأخير قصير — أخطاء الخادم
+    // المنطقية (400/402/…) لا تُعاد لأنها إجابات نهائية.
+    private suspend fun <T> withColdStartRetry(
+        attempts: Int = 2,
+        initialDelayMs: Long = 2000,
+        call: suspend () -> T
+    ): T {
+        var delayMs = initialDelayMs
+        var lastError: Exception? = null
+        repeat(attempts) { index ->
+            try {
+                return call()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                lastError = e
+                if (index < attempts - 1) delay(delayMs)
+                delayMs *= 2
+            }
+        }
+        throw lastError ?: Exception("تعذر الاتصال بالخادم")
+    }
+
     // ═══════════ التحليل ═══════════
 
     suspend fun analyze(url: String): AnalyzeResponse {
-        val resp = api().analyze(AnalyzeBody(url))
+        val resp = withColdStartRetry { api().analyze(AnalyzeBody(url)) }
         return ApiClient.unwrap(resp)
     }
 
     // ═══════════ الحصة ═══════════
 
     suspend fun quota(): Quota {
-        val resp = api().quota(deviceId)
+        val resp = withColdStartRetry(attempts = 3, initialDelayMs = 1500) {
+            api().quota(deviceId)
+        }
         val body = ApiClient.unwrap(resp)
         return body.quota ?: throw ApiException("تعذر جلب حالة المحاولات")
     }
@@ -71,7 +101,7 @@ class DownloaderRepository(
 
     suspend fun startDownload(request: DownloadRequest): StartResult {
         return try {
-            val resp = api().startDownload(request)
+            val resp = withColdStartRetry { api().startDownload(request) }
 
             // 402 — نفدت المحاولات: المطلوب مشاهدة إعلان (ليس خطأ شبكة)
             if (resp.code() == 402) {
@@ -92,15 +122,54 @@ class DownloaderRepository(
         }
     }
 
-    // ═══════════ مكافأة الإعلان ═══════════
+    // ═══════════ مكافأة الإعلان — مسار إعلان الويب البديل فقط ═══════════
+
+    /** إعدادات إعلان الويب من الخادم — null عند عدم التوفر أو فشل الاتصال */
+    suspend fun adConfig(): AdConfigResponse? {
+        return try {
+            val resp = api().adConfig()
+            if (resp.isSuccessful) resp.body() else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * بدء جلسة مشاهدة إعلان الويب — الخادم يسجّل لحظة البدء بساعته،
+     * والمكافأة لن تُمنح لاحقاً إلا بجلسة صالحة وزمن مكتمل على الخادم.
+     * يعيد الاستجابة كما هي — الفحص (ok/error) مسؤولية المستدعي.
+     */
+    suspend fun startAdSession(): AdSessionResponse {
+        return try {
+            val resp = api().startAdSession(AdSessionRequest(deviceId))
+            if (resp.isSuccessful) {
+                resp.body() ?: AdSessionResponse(ok = false, error = "استجابة فارغة من الخادم")
+            } else {
+                val parsed = decodeAdError(resp.errorBody()?.string())
+                AdSessionResponse(
+                    ok = false,
+                    error = parsed?.error ?: "لا يوجد إعلان متاح حالياً، حاول بعد قليل (${resp.code()})"
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AdSessionResponse(ok = false, error = "تعذر الاتصال بالخادم — أعد المحاولة")
+        }
+    }
 
     /** يعيد الاستجابة كما هي — الفحص (ok/error) مسؤولية المستدعي */
-    suspend fun claimAdReward(): AdRewardResponse {
+    suspend fun claimAdReward(sessionId: String): AdRewardResponse {
         return try {
             val resp = api().claimAdReward(
-                com.videodownloader.app.data.AdRewardRequest(deviceId)
+                com.videodownloader.app.data.AdRewardRequest(
+                    deviceId = deviceId,
+                    sessionId = sessionId
+                )
             )
-            // 429: فاصل زمني بين الإعلانات أو بلوغ السقف اليومي — جسم عربي قابل للقراءة
+            // 403: جلسة غير صالحة/زمن غير مكتمل · 429: فاصل أو سقف — جسم عربي قابل للقراءة
             if (!resp.isSuccessful) {
                 val parsed = decodeAdError(resp.errorBody()?.string())
                 return parsed ?: AdRewardResponse(
