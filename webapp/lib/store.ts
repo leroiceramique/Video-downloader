@@ -16,20 +16,32 @@ interface DeviceState {
   createdAt: number;
 }
 
-/** جلسة مشاهدة إعلان ويب — زمنها يُقاس بساعة الخادم حصراً */
-interface AdSession {
+/** جلسة مشاهدة إعلان — زمنها يُقاس بساعة الخادم حصراً */
+export interface AdSession {
   deviceId: string;
   startedAt: number;
   durationSec: number;
   used: boolean;
+  /** مُنحت المكافأة فعلاً (مباشرة أو عبر S2S Postback) — يمنع المنح المزدوج */
+  granted: boolean;
 }
+
+/** مزوّدات الإعلانات المقبولة — قرار الخادم يصل للعميل عبر config/session */
+export const AD_PROVIDERS = ["startio", "webview", "admob", "disabled"] as const;
+export type AdProviderKind = (typeof AD_PROVIDERS)[number];
 
 const g = globalThis as unknown as {
   __vdDevices?: Map<string, DeviceState>;
   __vdRate?: Map<string, number[]>;
   __vdSsv?: Map<string, number>; // transaction_id → أول ظهور (منع Replay)
   __vdSessions?: Map<string, AdSession>;
-  __vdAdCfg?: { code: string; durationSec: number } | null;
+  __vdNewDev?: Map<string, string[]>; // "ip|YYYY-MM-DD" → أجهزة سُجلت اليوم
+  __vdAdCfg?: {
+    provider?: string;
+    code: string;
+    durationSec: number;
+    startioAppId?: string;
+  } | null;
   __vdSaveTimer?: NodeJS.Timeout;
 };
 
@@ -37,10 +49,12 @@ const devices: Map<string, DeviceState> = g.__vdDevices ?? new Map();
 const rateBuckets: Map<string, number[]> = g.__vdRate ?? new Map();
 const ssvTransactions: Map<string, number> = g.__vdSsv ?? new Map();
 const adSessions: Map<string, AdSession> = g.__vdSessions ?? new Map();
+const newDevicesByIp: Map<string, string[]> = g.__vdNewDev ?? new Map();
 g.__vdDevices = devices;
 g.__vdRate = rateBuckets;
 g.__vdSsv = ssvTransactions;
 g.__vdSessions = adSessions;
+g.__vdNewDev = newDevicesByIp;
 
 const STATE_FILE = "/tmp/vdweb_devices.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,7 +86,7 @@ function getDevice(deviceId: string): DeviceState {
   return d;
 }
 
-// حفظ دوري (كل 10 ثوانٍ إن تغيّر شيء)
+// حفظ دوري (كل 10 ثوانٍ إن تغيّر شيء) — يشمل إعدادات الإعلان والأجهزة الجديدة
 let dirty = false;
 function markDirty() {
   dirty = true;
@@ -85,6 +99,8 @@ if (!g.__vdSaveTimer) {
       const obj: Record<string, unknown> = {
         devices: Object.fromEntries(devices),
         ssv: Object.fromEntries(ssvTransactions),
+        adCfg: g.__vdAdCfg ?? null,
+        newDev: Object.fromEntries(newDevicesByIp),
       };
       require("fs").writeFileSync(STATE_FILE, JSON.stringify(obj));
     } catch {}
@@ -98,6 +114,8 @@ try {
     const parsed = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as {
       devices?: Record<string, DeviceState>;
       ssv?: Record<string, number>;
+      adCfg?: typeof g.__vdAdCfg;
+      newDev?: Record<string, string[]>;
       // صيغة قديمة: الأجهزة كانت تُحفظ في الجذر مباشرة
       freeUsedAt?: unknown;
     };
@@ -112,6 +130,10 @@ try {
     }
     if (parsed.ssv) {
       for (const [k, v] of Object.entries(parsed.ssv)) ssvTransactions.set(k, v);
+    }
+    if (parsed.adCfg) g.__vdAdCfg = parsed.adCfg;
+    if (parsed.newDev) {
+      for (const [k, v] of Object.entries(parsed.newDev)) newDevicesByIp.set(k, v);
     }
   }
 } catch {}
@@ -176,17 +198,20 @@ export function refundAttempt(deviceId: string): void {
   markDirty();
 }
 
-// ═══════════════ مكافأة الإعلان — مساران ═══════════════
+// ═══════════════ مكافأة الإعلان — ثلاثة مسارات ═══════════════
 // 1) SSV (AdMob حقيقي): Google تتحقق من التوقيع → grantSsvReward
 //    كل مكافأة مُتحقّقة = إيراد إعلاني فعلي → يتجاوز الفاصل الزمني
 //    مع بقاء السقف اليومي ساري الحماية.
-// 2) إعلان ويب بديل: جلسة بساعة الخادم + الفاصل + السقف → grantAdReward
+// 2) S2S Postback (شبكة إعلانية تدعمه): توقيع HMAC خادمي → نفس
+//    مسار SSV (يتجاوز الفاصل، يحترم السقف) — الخيار الأقوى.
+// 3) إعلان ويب/Start.io عبر الجلسة: زمن مشاهدة بساعة الخادم +
+//    الفاصل + السقف → grantAdReward — المسار الافتراضي للعميل.
 
 function capReached(deviceId: string): boolean {
   return getDevice(deviceId).adCount >= CONFIG.AD_DAILY_CAP;
 }
 
-/** منح مكافأة إعلان AdMob بعد نجاح التحقق من خوادم Google (SSV) */
+/** منح مكافأة مُتحقّق منها من جهة موثوقة (SSV أو S2S Postback) */
 export function grantSsvReward(
   deviceId: string
 ): { ok: boolean; reason?: string; quota: Quota } {
@@ -205,7 +230,7 @@ export function grantSsvReward(
   return { ok: true, quota: getQuota(deviceId) };
 }
 
-/** منح مكافأة إعلان الويب البديل — بعد اجتياز تحقق الجلسة */
+/** منح مكافأة الجلسة (مسار العميل) — الفاصل الزمني + السقف */
 export function grantAdReward(
   deviceId: string
 ): { ok: boolean; reason?: string; quota: Quota } {
@@ -249,12 +274,20 @@ export function markSsvTransaction(transactionId: string): void {
   markDirty();
 }
 
-// ═══════════════ إعدادات إعلان الويب (لوحة المالك الخادمية) ═══════════════
+// ═══════════════ إعدادات الإعلانات (لوحة المالك الخادمية) ═══════════════
+// الخادم يحدد المزوّد النشط (startio | webview | admob | disabled)
+// والعميل يلتزم به — البنية جاهزة لتفعيل AdMob لاحقاً عند النشر
+// على متجر رسمي دون أي تغيير في حزمة التطبيق.
 
 export interface AdConfig {
+  /** المزوّد النشط — قرار الخادم حصراً */
+  provider: AdProviderKind;
   available: boolean;
   durationSec: number;
+  /** كود/رابط إعلان الويب — يُعرض في WebView العميل (provider=webview) */
   code: string;
+  /** معرّف تطبيق Start.io — ليس سراً؛ يلزم لتهيئة SDK (provider=startio) */
+  startioAppId: string;
   source: "admin" | "env" | "none";
 }
 
@@ -265,28 +298,66 @@ function clampDuration(sec: number): number {
 export function getAdConfig(): AdConfig {
   const stored = g.__vdAdCfg ?? null;
   const code = (stored?.code ?? CONFIG.WEB_AD_CODE ?? "").trim();
+  const startioAppId = (stored?.startioAppId ?? CONFIG.STARTIO_APP_ID ?? "").trim();
   const durationSec = clampDuration(stored?.durationSec ?? CONFIG.WEB_AD_DURATION_SEC);
-  const available = code.length > 0;
+
+  // ترتيب الحسم: إعداد المالك (admin) ← بيئة الخادم (env) ← كشف تلقائي
+  const explicit = (stored?.provider ?? CONFIG.AD_PROVIDER_MODE ?? "").trim().toLowerCase();
+  let provider: AdProviderKind;
+  if ((AD_PROVIDERS as readonly string[]).includes(explicit)) {
+    provider = explicit as AdProviderKind;
+  } else if (code) {
+    // لا مزوّد صريح لكن يوجد كود ويب مُعد → السلوك القديم المتوافق
+    provider = "webview";
+  } else {
+    provider = "disabled";
+  }
+
+  const available =
+    provider !== "disabled" &&
+    (provider !== "webview" || code.length > 0) &&
+    (provider !== "startio" || startioAppId.length > 0);
+
   return {
+    provider,
     available,
     durationSec,
     code,
+    startioAppId,
     source: available ? (stored?.code ? "admin" : "env") : "none",
   };
 }
 
-export function setAdConfig(code: string, durationSec: number): AdConfig {
-  g.__vdAdCfg = { code: (code ?? "").trim(), durationSec: clampDuration(durationSec) };
+export function setAdConfig(
+  patch: {
+    code?: string;
+    durationSec?: number;
+    provider?: string;
+    startioAppId?: string;
+  }
+): AdConfig {
+  const prev = g.__vdAdCfg ?? {};
+  g.__vdAdCfg = {
+    code: (patch.code ?? prev.code ?? "").trim(),
+    durationSec: clampDuration(patch.durationSec ?? prev.durationSec ?? CONFIG.WEB_AD_DURATION_SEC),
+    provider: patch.provider !== undefined ? patch.provider.trim().toLowerCase() : prev.provider,
+    startioAppId:
+      patch.startioAppId !== undefined ? patch.startioAppId.trim() : prev.startioAppId,
+  };
   markDirty();
   return getAdConfig();
 }
 
-// ═══════════════ جلسات مشاهدة إعلان الويب ═══════════════
+// ═══════════════ جلسات مشاهدة الإعلان ═══════════════
+// موحّدة لكل المزوّدين (webview + startio): تُنشأ قبل العرض،
+// والمكافأة لا تُقبل إلا بعد اكتمال المدة على ساعة الخادم حصراً.
 
 export function createAdSession(deviceId: string): {
   ok: boolean;
   sessionId?: string;
   durationSec?: number;
+  provider?: AdProviderKind;
+  code?: string;
   reason?: string;
 } {
   const cfg = getAdConfig();
@@ -310,28 +381,122 @@ export function createAdSession(deviceId: string): {
     startedAt: now,
     durationSec: cfg.durationSec,
     used: false,
+    granted: false,
   });
-  return { ok: true, sessionId, durationSec: cfg.durationSec };
+  return {
+    ok: true,
+    sessionId,
+    durationSec: cfg.durationSec,
+    provider: cfg.provider,
+    // بيانات الإعلان تُسلّم مع الجلسة (وليس مخزنة محلياً في العميل):
+    code: cfg.provider === "webview" ? cfg.code : undefined,
+  };
+}
+
+export function getAdSession(sessionId: string): AdSession | undefined {
+  return adSessions.get(sessionId);
 }
 
 /**
  * استهلاك الجلسة عند طلب المكافأة — مدة المشاهدة تُقاس بساعة الخادم حصراً،
- * وهامش ثانيتين فقط لتفاوت الشبكة.
+ * وهامش ثانيتين فقط لتفاوت الشبكة. إن مُنحت المكافأة مسبقاً (مثلاً عبر
+ * S2S Postback) تعيد ok مع alreadyGranted — بلا منح مزدوج أبداً.
  */
 export function consumeAdSession(
   sessionId: string,
   deviceId: string
-): { ok: boolean; reason?: string } {
+): { ok: boolean; reason?: string; alreadyGranted?: boolean } {
   const s = adSessions.get(sessionId);
   if (!s) return { ok: false, reason: "جلسة الإعلان غير موجودة — أعد المحاولة" };
   if (s.deviceId !== deviceId) return { ok: false, reason: "الجلسة لا تخص هذا الجهاز" };
+  if (s.used && s.granted) return { ok: true, alreadyGranted: true };
   if (s.used) return { ok: false, reason: "استُخدمت هذه الجلسة مسبقاً" };
   const elapsedSec = (Date.now() - s.startedAt) / 1000;
   if (elapsedSec + 2 < s.durationSec) {
     return { ok: false, reason: "لم تكتمل مدة مشاهدة الإعلان" };
   }
   s.used = true;
-  adSessions.delete(sessionId);
+  markDirty();
+  return { ok: true };
+}
+
+/** تسجيل الجلسة كمُنحت — بعد نجاح المنح بأي مسار */
+export function markSessionGranted(sessionId: string): void {
+  const s = adSessions.get(sessionId);
+  if (s) {
+    s.used = true;
+    s.granted = true;
+    markDirty();
+  }
+}
+
+// ═══════════════ S2S Postback — توقيع HMAC خادمي ═══════════════
+// الخيار الأقوى: شبكة الإعلان تبلغ الخادم بأن المستخدم أكمل فعلاً،
+// والمكافأة تُمنح مثل مسار SSV (تتجاوز الفاصل، تحترم السقف اليومي).
+
+function s2sSecret(): string {
+  return (CONFIG.AD_S2S_SECRET || CONFIG.ADMIN_TOKEN || "").trim();
+}
+
+export function s2sEnabled(): boolean {
+  return s2sSecret().length >= 16;
+}
+
+export function signS2s(sessionId: string): string {
+  return crypto.createHmac("sha256", s2sSecret()).update(sessionId).digest("hex");
+}
+
+/** تحقق ثابت-الزمن من توكن postback — يعيد معرّف الجلسة عند الصحة */
+export function verifyS2s(token: string): { ok: boolean; sessionId?: string; reason?: string } {
+  if (!s2sEnabled()) return { ok: false, reason: "مسار S2S غير مُفعّل" };
+  const t = (token ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(t)) return { ok: false, reason: "توكن غير صالح" };
+  const expected = Buffer.from(t, "hex");
+  for (const [sessionId] of adSessions) {
+    const candidate = Buffer.from(signS2s(sessionId), "hex");
+    if (
+      candidate.length === expected.length &&
+      crypto.timingSafeEqual(candidate, expected)
+    ) {
+      const s = adSessions.get(sessionId)!;
+      if (Date.now() - s.startedAt > SESSION_TTL_MS) {
+        return { ok: false, reason: "انتهت صلاحية الجلسة" };
+      }
+      return { ok: true, sessionId };
+    }
+  }
+  return { ok: false, reason: "توكن غير صالح أو منتهٍ" };
+}
+
+// ═══════════════ حد الأجهزة الجديدة لكل IP يومياً (UTC) ═══════════════
+// يقلل التحايل بتزوير X-Device-Id: سقف لعدد الجهازات «غير المعروفة»
+// التي تُسجّل من نفس الـ IP في اليوم الواحد. الجهاز المعروف مسبقاً
+// لا يُحتسب — الحد يصيب المحاولات الوهمية حصراً.
+
+export function checkNewDevicePerIp(
+  ip: string,
+  deviceId: string,
+  limitPerDay: number
+): { ok: boolean; reason?: string } {
+  if (!ip || ip === "local") return { ok: true };
+  // جهاز معروف مسبقاً — لا قيد
+  if (devices.has(deviceId)) return { ok: true };
+
+  const key = `${ip}|${todayUTC()}`;
+  let arr = newDevicesByIp.get(key);
+  if (!arr) {
+    arr = [];
+    newDevicesByIp.set(key, arr);
+  }
+  if (arr.includes(deviceId)) return { ok: true }; // سُجّل اليوم من نفس الـ IP
+  if (arr.length >= limitPerDay) {
+    return {
+      ok: false,
+      reason: "عدد كبير من الأجهزة الجديدة من هذه الشبكة اليوم — حاول غداً",
+    };
+  }
+  arr.push(deviceId);
+  markDirty();
   return { ok: true };
 }
 
@@ -359,7 +524,8 @@ export function rateLimitPair(ip: string, deviceId: string, limitPerMin: number)
 
 // ═══════════════ التنظيف الدوري ═══════════════
 
-// تنظيف الأجهزة الخاملة (أكبر من 7 أيام) + الجلسات اليتيمة + المعاملات القديمة كل ساعة
+// تنظيف الأجهزة الخاملة (أكبر من 7 أيام) + الجلسات اليتيمة + المعاملات
+// القديمة + سجلات الأجهزة الجديدة القديمة — كل ساعة
 if (!(globalThis as any).__vdSweeper) {
   const t = setInterval(() => {
     const cutoff = Date.now() - 7 * DAY_MS;
@@ -372,6 +538,10 @@ if (!(globalThis as any).__vdSweeper) {
     });
     ssvTransactions.forEach((t0, k) => {
       if (now - t0 > SSV_TTL_MS) ssvTransactions.delete(k);
+    });
+    const today = todayUTC();
+    newDevicesByIp.forEach((_, k) => {
+      if (!k.endsWith(today)) newDevicesByIp.delete(k);
     });
   }, 60 * 60 * 1000);
   t.unref?.();

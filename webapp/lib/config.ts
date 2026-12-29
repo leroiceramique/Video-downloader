@@ -33,6 +33,10 @@ export const CONFIG = {
   RATE_LIMIT_QUOTA_PER_MIN: 30,
   RATE_LIMIT_DEVICE_DOWNLOAD_PER_MIN: 6,
   RATE_LIMIT_ADS_PER_MIN: 10,
+  // ═══ حماية إضافية من تزوير X-Device-Id: أقصى عدد أجهزة «جديدة»
+  // مسموح لها بالتسجيل يومياً من نفس الـ IP (UTC) — الجهاز المعروف
+  // مسبقاً لا يُحتسب، الحد يصيب المحاولات الوهمية حصراً
+  RATE_LIMIT_NEW_DEVICES_PER_IP_PER_DAY: 8,
 
   // مهلة التحميل الواحد
   DOWNLOAD_TIMEOUT_SEC: 900,
@@ -57,8 +61,27 @@ export const CONFIG = {
     POPUNDER_KEY: process.env.AD_POPUNDER_KEY || "",
   },
 
-  // ═══ الإعلان البديل (ويب: Adsterra / PropellerAds خارج Google Play) ═══
-  // القيمة الأولية من env — ويُعدّل لاحقاً من لوحة المالك الخادمية:
+  // ═══ مزوّد الإعلانات للعميل — الخادم يقرر ما يعمل به التطبيق ═══
+  // القيم المقبولة: 'startio' | 'webview' | 'admob' | 'disabled'
+  // فارغ = كشف تلقائي: كود ويب مُعد → webview، وإلا disabled
+  // ويُعدّل في أي وقت من لوحة المالك دون إعادة نشر:
+  //   POST /api/admin/ads-config {"provider": "startio", ...}
+  AD_PROVIDER_MODE: (process.env.AD_PROVIDER_MODE || "").trim().toLowerCase(),
+
+  // ═══ Start.io SDK (بديل AdMob خارج Google Play) ═══
+  // معرّف التطبيق من developers.start.io — ليس سراً (يُضمن في APK عادة)،
+  // لكن إدارته من الخادم تتيح تبديله دون إعادة بناء التطبيق
+  STARTIO_APP_ID: (process.env.STARTIO_APP_ID || "").trim(),
+
+  // ═══ S2S Postback — الخيار الأقوى للتحقق من الشبكة الإعلانية ═══
+  // سر HMAC-SHA256 لتوقيع روابط المكافأة الخادمية. اتركه فارغاً
+  // لتعطيل مسار postback نهائياً (المسار العادي بالجلسة يبقى عاملاً)
+  // توليد: python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+  AD_S2S_SECRET: (process.env.AD_S2S_SECRET || "").trim(),
+
+  // ═══ الإعلان البديل (ويب: Adsterra / Monetag خارج Google Play) ═══
+  // كود الشبكة (وسم <script>/<iframe> أو رابط Smart Direct) — قيمة أولية،
+  // ويُعدّل لاحقاً من لوحة المالك الخادمية:
   //   POST /api/admin/ads-config (Authorization: Bearer ADMIN_TOKEN)
   // العميل يسحب الإعداد من الخادم دائماً — لا إعلان مُعد = لا مكافأة إطلاقاً
   WEB_AD_CODE: process.env.AD_WEB_CODE || "",
