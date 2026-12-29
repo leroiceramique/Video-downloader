@@ -13,16 +13,17 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 7
+        versionName = "1.4.1"
 
         // ═══════════════════════════════════════════════════════════
         // الإعدادات المهمة:
         // 1) API_BASE_URL: رابط تطبيق الويب المنشور على Render
-        // 2) معرّفات الإعلانات: debug = معرّفات الاختبار الرسمية من
-        //    Google (إشعار الإصلاح #6)، وrelease يُعاد تعريفها أدناه
-        //    بالمعرّفات الحقيقية حصراً — حماية حساب AdMob من النقرات
-        //    غير الصالحة أثناء التطوير وضمان فصل البيئتين
+        // 2) معرّفات AdMob: debug = معرّفات الاختبار الرسمية من
+        //    Google، وrelease يُعاد تعريفها أدناه بالمعرّفات الحقيقية
+        //    حصراً — حماية حساب AdMob من النقرات غير الصالحة أثناء
+        //    التطوير وضمان فصل البيئتين. التطبيق لا يعتمد على AdMob
+        //    إلا عند أمر الخادم (provider=admob) بعد النشر على متجر رسمي
         // ═══════════════════════════════════════════════════════════
         buildConfigField("String", "API_BASE_URL", "\"https://video-downloader-1-938d.onrender.com\"")
         // وحدة الاختبار الرسمية للمكافئ من Google — debug فقط
@@ -116,7 +117,15 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
 
-    // الإعلان المكافئ — مكافأته تُتحقّق خادمياً عبر AdMob SSV
+    // ═══ Start.io SDK — المزوّد الأساسي خارج Google Play ═══
+    // فيديو مكافئ + Interstitial بديل؛ التهيئة تتم بمعرّف التطبيق
+    // القادم من الخادم (GET /api/ads/config → startioAppId) ولا
+    // يُفعّل SDK إلا عند أمر الخادم (provider=startio)
+    // v6.0.0 — أحدث إصدار ثابت على Maven Central (com.startapp:inapp-sdk)
+    implementation("com.startapp:inapp-sdk:6.0.0")
+
+    // AdMob المكافئ — مكافأته تُتحقّق خادمياً عبر SSV، ولا يُهيّأ
+    // إلا عند أمر الخادم (provider=admob) بعد النشر على متجر رسمي
     // (خيارات ServerSideVerificationOptions في AdManager + /api/admob/ssv)
     implementation("com.google.android.gms:play-services-ads:23.2.0")
 
