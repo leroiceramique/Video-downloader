@@ -9,40 +9,53 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.videodownloader.app.BuildConfig
 import com.videodownloader.app.ads.AdManager
 import com.videodownloader.app.data.prefs.AppPrefs
 import com.videodownloader.app.ui.MainViewModel
+import kotlinx.coroutines.delay
 
 // ═══════════════════════════════════════════════════════
-// شاشة الإعدادات — للمالك فقط (تُفتح بالإيماءة السرية + رمز PIN):
-// المظهر + تغيير رمز المالك + عنوان الخادم + كود الإعلان + حالة الحصة + حول
+// شاشة الإعدادات — المظهر + رمز المالك + عنوان الخادم + كود الإعلان + حالة الحساب + حول
+// مبدأ الواجهة: كل قسم يعرض «القيمة المحفوظة حالياً» تحت الحقل،
+// ويبدّل زر الحفظ فوراً إلى «تم الحفظ» بلون أخضر لمدة قصيرة،
+// حتى يرى المستخدم بوضوح أن كل تعديل يُخزَّن فعلاً على الجهاز.
 // ═══════════════════════════════════════════════════════
+
+private const val SAVE_FEEDBACK_MS = 2500L
+private val SavedGreen = Color(0xFF2E7D32)
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val themeMode by vm.themeMode.collectAsState()
     val quota by vm.quota.collectAsState()
     val context = LocalContext.current
-    val serverUrl = remember { mutableStateOf(vm.currentBaseUrl()) }
 
     Column(
         modifier = Modifier
@@ -55,9 +68,15 @@ fun SettingsScreen(vm: MainViewModel) {
             text = "الإعدادات",
             style = MaterialTheme.typography.headlineMedium
         )
+        Text(
+            text = "كل ما تحفظه هنا يُخزَّن على الجهاز فوراً ويبقى بعد إغلاق التطبيق. " +
+                "القيمة المخزّنة فعلاً تظهر تحت كل حقل.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
-        // ─── المظهر ───
-        SectionCard(title = "المظهر") {
+        // ─── المظهر — تُحفظ فوراً دون زر ───
+        SectionCard(title = "المظهر", hint = "الاختيار يُطبَّق ويُحفظ فوراً — دون زر حفظ") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = themeMode == AppPrefs.THEME_SYSTEM,
@@ -75,81 +94,121 @@ fun SettingsScreen(vm: MainViewModel) {
                     label = { Text("داكن") }
                 )
             }
-        }
-
-        // ─── تغيير رمز المالك ───
-        SectionCard(title = "رمز المالك") {
-            Text(
-                text = "الرمز المطلوب لفتح هذه الشاشة من الإيماءة السرية (7 نقرات على العنوان)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            var newPin by remember { mutableStateOf("") }
-            OutlinedTextField(
-                value = newPin,
-                onValueChange = { newPin = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("رمز جديد (4 أرقام على الأقل)") }
-            )
-            Button(
-                onClick = {
-                    if (newPin.trim().length >= 4) {
-                        vm.setOwnerPin(newPin)
-                        newPin = ""
-                        Toast.makeText(context, "تم تغيير الرمز", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "الرمز قصير جداً — 4 أحرف على الأقل", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            ) { Text("حفظ الرمز الجديد") }
+            SavedLine(text = "الوضع المطبَّق الآن: ${themeLabel(themeMode)}")
         }
 
         // ─── عنوان الخادم ───
-        SectionCard(title = "عنوان الخادم") {
-            Text(
-                text = "رابط تطبيق الويب المنشور على Render — يجب أن يبدأ بـ https",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        var serverUrl by remember { mutableStateOf(vm.currentBaseUrl()) }
+        var serverSaved by remember { mutableStateOf(false) }
+        AutoReset(saved = serverSaved) { serverSaved = false }
+        val serverValid = serverUrl.trim().startsWith("https://") ||
+            serverUrl.trim().startsWith("http://")
+        SectionCard(
+            title = "عنوان الخادم",
+            hint = "رابط خدمة Render — يبدأ بـ https ويُحفظ بدون / في النهاية"
+        ) {
             OutlinedTextField(
-                value = serverUrl.value,
-                onValueChange = { serverUrl.value = it },
+                value = serverUrl,
+                onValueChange = {
+                    serverUrl = it
+                    serverSaved = false
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text("https://your-app.onrender.com") }
-            )
-            Button(
-                onClick = {
-                    val ok = vm.updateBaseUrl(serverUrl.value)
-                    Toast.makeText(
-                        context,
-                        if (ok) "حُفظ عنوان الخادم" else "الرابط غير صالح — يجب أن يبدأ بـ http/https",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                placeholder = { Text("https://your-app.onrender.com") },
+                isError = serverUrl.isNotBlank() && !serverValid,
+                supportingText = {
+                    if (serverUrl.isNotBlank() && !serverValid) {
+                        Text("الرابط غير صالح — يجب أن يبدأ بـ http:// أو https://")
+                    }
                 }
-            ) { Text("حفظ العنوان") }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SaveButton(
+                    text = "حفظ العنوان",
+                    saved = serverSaved,
+                    enabled = serverValid,
+                    onClick = {
+                        val ok = vm.updateBaseUrl(serverUrl)
+                        if (ok) {
+                            serverUrl = vm.currentBaseUrl()
+                            serverSaved = true
+                            Toast.makeText(context, "حُفظ عنوان الخادم", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "الرابط غير صالح — يجب أن يبدأ بـ http/https",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                )
+                TextButton(onClick = {
+                    vm.updateBaseUrl(BuildConfig.API_BASE_URL)
+                    serverUrl = vm.currentBaseUrl()
+                    serverSaved = true
+                    Toast.makeText(context, "عُدنا إلى العنوان الافتراضي", Toast.LENGTH_SHORT).show()
+                }) { Text("استعادة الافتراضي") }
+            }
+            SavedLine(text = "المحفوظ حالياً: ${vm.currentBaseUrl()}")
+        }
+
+        // ─── رمز المالك ───
+        var newPin by remember { mutableStateOf("") }
+        var pinSaved by remember { mutableStateOf(false) }
+        AutoReset(saved = pinSaved) { pinSaved = false }
+        SectionCard(
+            title = "رمز المالك",
+            hint = "الرمز المطلوب لفتح هذه الشاشة (الافتراضي 1234) — 4 خانات على الأقل"
+        ) {
+            OutlinedTextField(
+                value = newPin,
+                onValueChange = {
+                    newPin = it
+                    pinSaved = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("رمز جديد (4 خانات على الأقل)") }
+            )
+            SaveButton(
+                text = "حفظ الرمز الجديد",
+                saved = pinSaved,
+                enabled = newPin.trim().length >= 4,
+                onClick = {
+                    vm.setOwnerPin(newPin)
+                    newPin = ""
+                    pinSaved = true
+                    Toast.makeText(context, "تم تغيير رمز المالك", Toast.LENGTH_SHORT).show()
+                }
+            )
+            SavedLine(text = "الرمز الحالي محفوظ على الجهاز — سيُطلَب عند الفتح القادم")
         }
 
         // ─── كود الإعلان الحقيقي (Adsterra / PropellerAds) ───
-        SectionCard(title = "كود الإعلان (Adsterra / PropellerAds)") {
-            Text(
-                text = "الصق كود وحدتك الإعلانية من لوحة شبكتك — وسم <script> أو <iframe> كاملاً، " +
-                    "أو رابط Adsterra Smart Direct المباشر. يظهر فوراً داخل نافذة «مشاهدة إعلان». " +
-                    "اتركه فارغاً ليعمل العدّاد المحايد.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            var adCode by remember { mutableStateOf(vm.currentAdCode()) }
+        var adCode by remember { mutableStateOf(vm.currentAdCode()) }
+        var adSaved by remember { mutableStateOf(false) }
+        AutoReset(saved = adSaved) { adSaved = false }
+        SectionCard(
+            title = "كود الإعلان (Adsterra / PropellerAds)",
+            hint = "الصق وسم <script> أو <iframe> كاملاً أو رابط Smart Direct. " +
+                "اتركه فارغاً ليعمل العدّاد المحايد."
+        ) {
             OutlinedTextField(
                 value = adCode,
-                onValueChange = { adCode = it },
+                onValueChange = {
+                    adCode = it
+                    adSaved = false
+                },
                 modifier = Modifier.fillMaxWidth().height(140.dp),
                 placeholder = { Text("<script src='//…'>…</script> أو https://…") }
             )
-            Button(
+            SaveButton(
+                text = "حفظ كود الإعلان",
+                saved = adSaved,
                 onClick = {
                     vm.setAdCode(adCode)
+                    adSaved = true
                     Toast.makeText(
                         context,
                         if (adCode.isBlank()) "أُلغيت المساحة الإعلانية — سيعمل العدّاد المحايد"
@@ -157,20 +216,26 @@ fun SettingsScreen(vm: MainViewModel) {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
-            ) { Text("حفظ كود الإعلان") }
+            )
+            SavedLine(
+                text = if (vm.currentAdCode().isBlank())
+                    "المحفوظ حالياً: بدون كود — عدّاد محايد"
+                else
+                    "المحفوظ حالياً: كود بحجم ${vm.currentAdCode().length} حرف"
+            )
         }
 
-        // ─── حالة الحصة ───
+        // ─── حالة الحساب ───
         SectionCard(title = "حالة الحساب") {
             Text(
-                text = "المحاولات المتاحة: ${quota?.totalAttempts ?: "—"}",
+                text = "المحاولات المتاحة: ${quota?.totalAttempts ?: "غير معروفة بعد"}",
                 style = MaterialTheme.typography.bodyMedium
             )
             Text(
                 text = "المحاولة المجانية: " + when {
                     quota?.freeAvailable == true -> "متاحة الآن"
                     quota?.resetsAtMs != null -> "تتجدد بعد اكتمال 24 ساعة من آخر تحميل مجاني"
-                    else -> "—"
+                    else -> "غير معروفة — اضغط تحديث الحالة"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -180,7 +245,16 @@ fun SettingsScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(onClick = { vm.refreshQuota() }) { Text("تحديث الحالة") }
+            TextButton(onClick = {
+                vm.refreshQuota()
+                Toast.makeText(context, "جارٍ تحديث الحالة من الخادم…", Toast.LENGTH_SHORT).show()
+            }) { Text("تحديث الحالة") }
+            Text(
+                text = "إن بقيت الحالة «غير معروفة» فتأكد من عنوان الخادم أعلاه — " +
+                    "يجب أن يكون رابط خدمة Render الصحيح.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // ─── حول التطبيق ───
@@ -200,9 +274,66 @@ fun SettingsScreen(vm: MainViewModel) {
     }
 }
 
+/** يعيد حالة «تم الحفظ» إلى الوضع العادي تلقائياً بعد مدة قصيرة */
+@Composable
+private fun AutoReset(saved: Boolean, onReset: () -> Unit) {
+    LaunchedEffect(saved) {
+        if (saved) {
+            delay(SAVE_FEEDBACK_MS)
+            onReset()
+        }
+    }
+}
+
+/** زر الحفظ الموحّد — يتحول إلى «تم الحفظ» بلون أخضر مع علامة صح فور النجاح */
+@Composable
+private fun SaveButton(
+    text: String,
+    saved: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = if (saved) {
+            ButtonDefaults.buttonColors(containerColor = SavedGreen)
+        } else {
+            ButtonDefaults.buttonColors()
+        }
+    ) {
+        if (saved) {
+            Icon(
+                imageVector = Icons.Filled.Done,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(if (saved) "تم الحفظ" else text)
+    }
+}
+
+/** سطر يعرض القيمة المخزّنة فعلاً على الجهاز — يُحدَّث فور كل حفظ */
+@Composable
+private fun SavedLine(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary
+    )
+}
+
+private fun themeLabel(mode: Int): String = when (mode) {
+    AppPrefs.THEME_LIGHT -> "فاتح"
+    AppPrefs.THEME_DARK -> "داكن"
+    else -> "النظام"
+}
+
 @Composable
 private fun SectionCard(
     title: String,
+    hint: String? = null,
     content: @Composable () -> Unit
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -215,6 +346,13 @@ private fun SectionCard(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary
             )
+            hint?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             content()
         }
     }
