@@ -84,7 +84,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.videodownloader.app.DownloaderApp
 import com.videodownloader.app.data.VideoFormat
 import com.videodownloader.app.data.VideoInfo
 import com.videodownloader.app.ui.AnalyzeState
@@ -100,8 +99,9 @@ import com.videodownloader.app.util.formatDuration
 // ═══════════════════════════════════════════════════════════════
 // الشاشة الرئيسية — رابط ← تحليل ← جودات ← تحميل ← متابعة ← حفظ
 // هوية بصرية: تدرّج بنفسجي/وردي، بطاقات ناعمة، شارات فوق الصورة
-// لا توجد بوابة مالك داخل التطبيق (إشعار الإصلاح #5) — الإعدادات
-// الإدارية على الخادم بمصادقة Bearer عبر /api/admin/ads-config
+// لا توجد بوابة مالك داخل التطبيق — الإعدادات الإدارية على الخادم
+// بمصادقة Bearer عبر /api/admin/ads-config، ومزوّد الإعلانات
+// يحدده الخادم حصراً (startio/webview/admob/disabled)
 // ═══════════════════════════════════════════════════════════════
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -148,19 +148,16 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    // ─── عند needAd: مساران فقط — لا مكافأة بلا إعلان ───
-    // 1) إعلان AdMob جاهز + الفاصل انتهى على الخادم → عرض مباشر؛
-    //    المكافأة تُمنح خادمياً عبر SSV بعد التحقق من توقيع Google،
-    //    والإغلاق المبكر لا يمنح شيئاً ولا يفتح البديل.
-    // 2) لا إعلان AdMob → بديل الويب من الخادم (جلسة بساعة الخادم)
-    //    أو رسالة «لا يوجد إعلان متاح حالياً، حاول بعد قليل».
+    // ─── عند needAd: المزوّد يحدده الخادم — لا مكافأة بلا إعلان ───
+    // admob/startio يعرضان إعلاناً أصلياً مباشرة (المكافأة خادمية عبر
+    // SSV أو جلسة بساعة الخادم)؛ webview يفتح نافذة العدّاد بالكود
+    // الخادمي؛ أي فشل = رسالة «تعذّر تحميل الإعلان حالياً» مع زر
+    // تحديث — بلا عدّاد محايد وبلا مكافأة مجانية أبداً.
     LaunchedEffect(job is JobPhase.NeedAd, adAttempt) {
         if (job !is JobPhase.NeedAd) {
             showAdDialog = false
             return@LaunchedEffect
         }
-        val adManager = (context.applicationContext as DownloaderApp).adManager
-        val activity = context.findActivity()
 
         // الفاصل الزمني: حقيقة الخادم (UTC) — لا عدّاد محلي
         val waitSec = vm.secondsUntilNextAd()
@@ -170,23 +167,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
             return@LaunchedEffect
         }
 
-        var earned = false
-        val showed = activity != null && adManager.isReady &&
-            adManager.tryShow(
-                activity,
-                onEarned = {
-                    earned = true
-                    vm.onAdEarnedFromAdMob()
-                },
-                onDismissed = {
-                    if (!earned) vm.onAdDismissedWithoutReward()
-                }
-            )
-        if (!showed) {
-            // لا إعلان AdMob — تجهيز البديل الويب من الخادم (أو رسالة عدم التوفر)
-            vm.prepareWebAd(force = true)
-            showAdDialog = true
-        }
+        vm.onNeedAd(context.findActivity()) { showAdDialog = true }
     }
 
     LaunchedEffect(snack) {
@@ -288,13 +269,15 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
         }
     }
 
-    // ─── نافذة الإعلان البديل — الجلسة والكود من الخادم حصراً ───
+    // ─── نافذة الإعلان — الجلسة والكود من الخادم حصراً ───
+    // تعرض بديل الويب (provider=webview) أو رسالة عدم التوفر مع زر
+    // التحديث؛ لا تظهر أبداً عدّاداً يمنح مكافأة بلا إعلان.
     if (showAdDialog && job is JobPhase.NeedAd) {
         val webSession by vm.webAdSession.collectAsState()
         val webConfig by vm.webAdConfig.collectAsState()
         AdCountdownDialog(
             noAdAvailable = webSession?.ok != true,
-            adCode = webConfig?.code.orEmpty(),
+            adCode = webSession?.code ?: webConfig?.code.orEmpty(),
             durationSec = webSession?.durationSec ?: 15,
             busy = adBusy,
             onComplete = {
@@ -305,12 +288,17 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
                 showAdDialog = false
                 vm.dismissAd()
             },
-            onRetry = { vm.prepareWebAd(force = true) }
+            onRetry = {
+                // إعادة تدفق كامل حسب المزوّد — جلسة جديدة بساعة الخادم
+                showAdDialog = false
+                adBusy = false
+                adAttempt++
+            }
         )
     }
 }
 
-// ═══════════════════════════ مكوّنات الواجهة ═══════════════════════════
+// ═══════════════════════════ مكونات الواجهة ═══════════════════════════
 
 /** ترويسة التطبيق: شعار متدرّج + عنوان + وصف */
 @Composable
@@ -600,7 +588,9 @@ private fun MediaCard(vm: MainViewModel, info: VideoInfo, demo: Boolean) {
                                 Text(
                                     text = info.platform,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
