@@ -159,11 +159,15 @@ data class JobResponse(
 )
 
 // ═══════════ مكافأة الإعلان ═══════════
-// المساران:
+// المسارات:
 //   1) AdMob حقيقي → خوادم Google تستدعي /api/admob/ssv بعد التحقق
 //      من التوقيع — العميل لا يستدعي ad-reward في هذا المسار أبداً.
-//   2) إعلان ويب بديل → هذا الطلب يتطلب جلسة صالحة من POST /api/ads/session
-//      وزمن مشاهدة مقاس بساعة الخادم — لا جلسة = لا منح (العدّاد المحايد أُلغي).
+//   2) S2S Postback من الشبكة الإعلانية → /api/ads/postback بتوقيع
+//      HMAC خادمي — المكافأة تُمنح مباشرة، والمطالبة اللاحقة بالجلسة
+//      تعيد النتيجة نفسها (alreadyGranted) بلا منح مزدوج.
+//   3) إعلان ويب / Start.io → هذا الطلب يتطلب جلسة صالحة من
+//      POST /api/ads/session وزمن مشاهدة مقاس بساعة الخادم —
+//      لا جلسة = لا منح (العدّاد المحايد أُلغي).
 @Serializable
 data class AdRewardRequest(
     val deviceId: String,
@@ -174,21 +178,26 @@ data class AdRewardRequest(
 data class AdRewardResponse(
     val ok: Boolean = false,
     val quota: Quota? = null,
+    val alreadyGranted: Boolean = false,
     val error: String? = null
 )
 
 @Serializable
 data class CancelResponse(val ok: Boolean = false)
 
-// ═══════════ إعلان الويب البديل — الإعداد والجلسة من الخادم ═══════════
+// ═══════════ إعدادات الإعلانات — كلها من الخادم حصراً ═══════════
 
-/** استجابة GET /api/ads/config — الإعدادات تُسحب من الخادم وليس من AppPrefs */
+/** استجابة GET /api/ads/config — المزوّد والكود والمدة قرار الخادم */
 @Serializable
 data class AdConfigResponse(
     val ok: Boolean = false,
     val available: Boolean = false,
+    // المزوّد النشط — قرار الخادم حصراً: startio | webview | admob | disabled
+    val provider: String = "disabled",
     @Serializable(with = TolerantInt::class) val durationSec: Int = 0,
     val code: String? = null,
+    // معرّف تطبيق Start.io — ليس سراً؛ يلزم لتهيئة SDK عند provider=startio
+    val startioAppId: String? = null,
     @Serializable(with = TolerantInt::class) val dailyCap: Int = 0,
     val error: String? = null
 )
@@ -203,6 +212,12 @@ data class AdSessionResponse(
     val ok: Boolean = false,
     val sessionId: String? = null,
     @Serializable(with = TolerantInt::class) val durationSec: Int = 0,
+    // مزوّد الجلسة — قرار الخادم لحظة الإنشاء
+    val provider: String? = null,
+    // بيانات الإعلان من الخادم حصراً — كود/رابط الشبكة الويبية (provider=webview)
+    val code: String? = null,
+    // رابط S2S Postback الموقّع للشبكة الإعلانية (اختياري — عند ضبط AD_S2S_SECRET)
+    val s2sUrl: String? = null,
     val error: String? = null
 )
 
