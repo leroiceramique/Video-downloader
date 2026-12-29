@@ -1,11 +1,13 @@
 package com.videodownloader.app.ui
 
+import android.app.Activity
 import android.app.DownloadManager
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.videodownloader.app.DownloaderApp
 import com.videodownloader.app.data.AdConfigResponse
+import com.videodownloader.app.data.AdRewardResponse
 import com.videodownloader.app.data.AdSessionResponse
 import com.videodownloader.app.data.ApiException
 import com.videodownloader.app.data.DownloadRequest
@@ -25,7 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-// ═══════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════
 // ViewModel الرئيسي — آلة الحالات الكاملة لدورة التحميل:
 //
 //   تحليل ← اختيار جودة ← بدء تحميل
@@ -33,10 +35,11 @@ import kotlinx.coroutines.launch
 //     ├─ 402 needAd: إعلان ← مكافأة ← إعادة المحاولة تلقائياً
 //     └─ خطأ: رسالة عربية + تحديث الحصة
 //
-// المكافآت آمنة خادمياً:
-//   • AdMob SSV: Google تمنح المكافأة خادمياً — العميل ينتظر ويقرأ /api/quota
-//   • إعلان الويب البديل: جلسة بساعة الخادم + زمن مقاس خادمياً
-// ═══════════════════════════════════════════════════════
+// المكافآت آمنة خادمياً — المزوّد يحدده الخادم حصراً:
+//   • admob: Google تمنح المكافأة خادمياً عبر SSV — العميل ينتظر فقط
+//   • startio/webview: جلسة بساعة الخادم + زمن مقاس خادمياً
+//   • disabled: لا إعلانات — رسالة عدم التوفر وبلا أي منح
+// ═══════════════════════════════════════════════════
 
 // ═══════════ حالة التحليل ═══════════
 
@@ -91,13 +94,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedFormat = MutableStateFlow<VideoFormat?>(null)
     val selectedFormat: StateFlow<VideoFormat?> = _selectedFormat
 
-    /** إعدادات إعلان الويب من الخادم — الكود والمدة لا يأتيان من الجهاز أبداً */
+    /** إعدادات الإعلانات من الخادم — المزوّد والكود والمدة لا تأتيان من الجهاز أبداً */
     private val _webAdConfig = MutableStateFlow<AdConfigResponse?>(null)
     val webAdConfig: StateFlow<AdConfigResponse?> = _webAdConfig
+
+    /** مزوّد الإعلانات النشط — قرار الخادم حصراً: startio | webview | admob | disabled */
+    private val _adProvider = MutableStateFlow("disabled")
+    val adProvider: StateFlow<String> = _adProvider
 
     /** جلسة مشاهدة جارية — لا مكافأة بدونها */
     private val _webAdSession = MutableStateFlow<AdSessionResponse?>(null)
     val webAdSession: StateFlow<AdSessionResponse?> = _webAdSession
+
+    /** لحظة بدء جلسة الإعلان محلياً — لمزامنة الانتظار مع ساعة الخادم */
+    private var adSessionStartedLocalMs = 0L
 
     private val historyDao by lazy { HistoryDb.get(getApplication()).dao() }
     val history: Flow<List<HistoryItem>> = historyDao.observeAll()
@@ -110,6 +120,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshQuota()
+        refreshAdConfig()
     }
 
     private fun repository(): DownloaderRepository {
@@ -119,6 +130,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return fresh
     }
 
+    private fun adManager() = (getApplication<DownloaderApp>().adManager)
+
     // ═══════════ الحصة ═══════════
     // retry مع backoff داخل المستودع — مقاومة الإقلاع البارد لـ Render
 
@@ -127,6 +140,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { repository().quota() }
                 .onSuccess { _quota.value = it }
                 .onFailure { /* تُعرض حالة الحصة عند أول محاولة تحميل */ }
+        }
+    }
+
+    /**
+     * جلب إعداد الإعلانات من الخادم وتفعيل المزوّد المناسب — يُستدعى
+     * عند الإقلاع. المزوّد قرار الخادم حصراً (startio/webview/admob/
+     * disabled)، وتبديله من لوحة المالك يعمل فوراً دون إعادة نشر.
+     */
+    fun refreshAdConfig() {
+        viewModelScope.launch {
+            val cfg = runCatching { repository().adConfig() }.getOrNull()
+            _webAdConfig.value = cfg
+            if (cfg?.ok == true) {
+                _adProvider.value = cfg.provider
+                adManager().applyServerConfig(cfg.provider, cfg.startioAppId)
+            }
         }
     }
 
@@ -259,7 +288,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     //
     // استراتيجية ثلاثية ضد «فشل حفظ الملف»:
     //   1) DownloadManager (إشعارات النظام + استكمال تلقائي)
-    //   2) إعادة إدراج جديدة حتى 3 محاولات (الخادم الآن لا يحذف الملف بعد أول تسليم)
+    //   2) إعادة إدراج جديدة حتى 3 محاولات (الخادم لا يحذف الملف بعد أول تسليم)
     //   3) حفظ بديل يدوي مباشر (HttpURLConnection + MediaStore)
 
     private fun saveToDownloads(job: JobState, jobId: String) {
@@ -359,6 +388,114 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _analyze.value = AnalyzeState.Idle
     }
 
+    /** رسالة موحّدة عند عدم توفر أي إعلان — بلا عدّاد وبلا منح */
+    private fun notifyAdUnavailable() {
+        _webAdSession.value = AdSessionResponse(
+            ok = false,
+            error = "تعذّر تحميل الإعلان حالياً، حاول بعد قليل"
+        )
+    }
+
+    /**
+     * تدفق الإعلان الموحّد عند نفاد المحاولات — المزوّد يحدده الخادم:
+     *   admob   → عرض AdMob مباشرة؛ المكافأة خادمية عبر SSV (العميل ينتظر)
+     *   startio → جلسة من الخادم ثم عرض Start.io (فيديو مكافئ/Interstitial)
+     *             والمطالبة بجلسة بعد اكتمال المدة على ساعة الخادم
+     *   webview → جلسة من الخادم ثم نافذة العدّاد بالكود الخادمي
+     *   disabled/فشل → رسالة «لا يوجد إعلان متاح حالياً» — لا منح نهائياً
+     * onNeedsWebDialog تُستدعى عندما تحتاج الواجهة إظهار نافذة الويب
+     * (بديل Adsterra/Monetag أو رسالة عدم التوفر مع زر التحديث).
+     */
+    fun onNeedAd(activity: Activity?, onNeedsWebDialog: () -> Unit) {
+        when (_adProvider.value) {
+            "admob" -> {
+                val shown = activity != null && adManager().isReady &&
+                    adManager().tryShow(
+                        activity,
+                        onEarned = { onAdEarnedFromAdMob() },
+                        onDismissed = { onAdDismissedWithoutReward() }
+                    )
+                if (!shown) {
+                    notifyAdUnavailable()
+                    onNeedsWebDialog()
+                }
+            }
+
+            "startio" -> viewModelScope.launch {
+                // 1) جلسة بساعة الخادم قبل أي عرض — بلا جلسة لا مطالبة أبداً
+                val resp = repository().startAdSession()
+                _webAdSession.value = resp
+                if (!resp.ok) {
+                    onNeedsWebDialog()
+                    return@launch
+                }
+                adSessionStartedLocalMs = System.currentTimeMillis()
+
+                // 2) عرض إعلان Start.io الجاهز (فيديو مكافئ أو Interstitial)
+                val shown = activity != null && adManager().isReady &&
+                    adManager().tryShow(
+                        activity,
+                        onEarned = { claimAfterServerDuration(resp.durationSec) },
+                        onDismissed = { /* إغلاق مبكر — لا مطالبة؛ الجلسة تنتهي وحدها */ }
+                    )
+                if (!shown) {
+                    // لا إعلان جاهز في SDK — الجلسة اليتيمة تُحذف على الخادم،
+                    // والواجهة تعرض رسالة عدم التوفر (بلا عدّاد وبلا مكافأة)
+                    notifyAdUnavailable()
+                    onNeedsWebDialog()
+                }
+            }
+
+            "webview" -> {
+                prepareWebAd(force = true)
+                onNeedsWebDialog()
+            }
+
+            else -> {
+                notifyAdUnavailable()
+                onNeedsWebDialog()
+            }
+        }
+    }
+
+    /**
+     * اكتمال إعلان Start.io → انتظار ما تبقى من المدة (من لحظة الجلسة)
+     * ثم المطالبة بالجلسة. الخادم يقيس الزمن بساعته حصراً، وهامش الثانية
+     * يغطي تفاوت الشبكة، مع إعادة محاولة واحدة عند رفض الزمن.
+     */
+    private fun claimAfterServerDuration(durationSec: Int) {
+        viewModelScope.launch {
+            val elapsedSec = (System.currentTimeMillis() - adSessionStartedLocalMs) / 1000
+            val remainSec = (durationSec - elapsedSec).coerceAtLeast(0)
+            if (remainSec > 0) delay(remainSec * 1000L + 1200L)
+            val sessionId = _webAdSession.value?.sessionId.orEmpty()
+            var resp = repository().claimAdReward(sessionId)
+            if (!resp.ok && resp.error?.contains("لم تكتمل") == true) {
+                delay(3000)
+                resp = repository().claimAdReward(sessionId)
+            }
+            applyRewardResult(resp)
+        }
+    }
+
+    /** نتيجة المطالبة المشتركة — مسار الويب ومسار Start.io */
+    private fun applyRewardResult(resp: AdRewardResponse) {
+        _webAdSession.value = null
+        if (resp.ok) {
+            resp.quota?.let { _quota.value = it }
+            _snack.value = "تمت إضافة محاولة جديدة — جاري بدء التحميل"
+            val request = pendingRequest
+            pendingRequest = null
+            _job.value = JobPhase.None
+            if (request != null) launchDownload(request)
+        } else {
+            pendingRequest = null
+            _job.value = JobPhase.None
+            _snack.value = resp.error ?: "تعذر منح المكافأة — أعد المحاولة"
+            refreshQuota()
+        }
+    }
+
     /**
      * مكافأة AdMob الحقيقية (SSV): التحقق يحدث خادمياً — تستدعي خوادم
      * Google نقطة /api/admob/ssv بعد التحقق من التوقيع الرقمي وتمنح
@@ -401,7 +538,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** إغلاق إعلان AdMob قبل الإتمام — لا بديل ولا مكافأة (مكافأة بلا إعلان ممنوعة) */
+    /** إغلاق إعلان AdMob/Start.io قبل الإتمام — لا بديل ولا مكافأة */
     fun onAdDismissedWithoutReward() {
         _snack.value = "أكمل مشاهدة الإعلان كاملةً للحصول على المحاولة الإضافية"
     }
@@ -418,10 +555,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun prepareWebAd(force: Boolean = false) {
         if (!force && _webAdSession.value?.ok == true) return
         viewModelScope.launch {
-            // 1) الإعدادات من الخادم (كود + مدة) — لا AppPrefs
+            // 1) الإعدادات من الخادم (المزوّد + الكود + المدة) — لا AppPrefs
             val cfg = _webAdConfig.takeIf { it.value?.ok == true }?.value
                 ?: repository().adConfig()
             _webAdConfig.value = cfg
+            if (cfg?.ok == true && cfg.provider != _adProvider.value) {
+                // الخادم غيّر المزوّد — تفعيل الجديد فوراً
+                _adProvider.value = cfg.provider
+                adManager().applyServerConfig(cfg.provider, cfg.startioAppId)
+            }
             if (cfg == null || !cfg.ok || !cfg.available) {
                 _webAdSession.value = AdSessionResponse(
                     ok = false,
@@ -444,21 +586,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            val resp = repository().claimAdReward(sessionId)
-            _webAdSession.value = null
-            if (resp.ok) {
-                resp.quota?.let { _quota.value = it }
-                _snack.value = "تمت إضافة محاولة جديدة — جاري بدء التحميل"
-                val request = pendingRequest
-                pendingRequest = null
-                _job.value = JobPhase.None
-                if (request != null) launchDownload(request)
-            } else {
-                pendingRequest = null
-                _job.value = JobPhase.None
-                _snack.value = resp.error ?: "تعذر منح المكافأة — أعد المحاولة"
-                refreshQuota()
-            }
+            applyRewardResult(repository().claimAdReward(sessionId))
         }
     }
 
@@ -491,8 +619,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ═══════════ الإعدادات ═══════════
-    // إشعار الإصلاح #5: لا يوجد رمز مالك ولا إعدادات إدارية داخل التطبيق —
-    // كود الإعلان ومدته يأتيان من الخادم (لوحة /api/admin/ads-config)
+    // لا يوجد رمز مالك ولا إعدادات إدارية داخل التطبيق —
+    // المزوّد وكود الإعلان ومدته يأتيان من الخادم (لوحة /api/admin/ads-config)
 
     fun setThemeMode(mode: Int) = prefs.setThemeMode(mode)
 
@@ -502,6 +630,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
         prefs.baseUrl = clean
         repo = null   // إعادة بناء العميل بعنوان جديد
+        // خادم جديد = إعداد إعلانات مختلف محتمل — إعادة السحب فوراً
+        refreshAdConfig()
+        refreshQuota()
         return true
     }
 
