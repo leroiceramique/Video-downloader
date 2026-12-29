@@ -27,6 +27,8 @@ import { CONFIG } from "@/lib/config";
 // SnagLoad — واجهة تحميل الفيديو والصوت
 // التدفق: رابط ← تحليل ← اختيار الجودة ← محاولة مجانية أو مشاهدة إعلان
 // الإعلان: الإعداد والجلسة من الخادم حصراً — لا جلسة = لا مكافأة
+// مزوّد الإعلانات يحدده الخادم (startio/webview/admob/disabled) —
+// صفحة الويب تعرض إعلان الويب فقط (provider=webview)
 // ═══════════════════════════════════════════════════════════════
 
 interface VideoFormat {
@@ -60,6 +62,7 @@ interface Quota {
 interface AdSession {
   sessionId: string;
   durationSec: number;
+  provider?: string;
 }
 
 interface JobState {
@@ -109,7 +112,7 @@ function fmtBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "الحجم غير معروف";
   const mb = bytes / (1024 * 1024);
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
-  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  if (mb >= 1) return `${(mb / 1024).toFixed(1)} MB`;
   return `${(bytes / 1024).toFixed(0)} KB`;
 }
 
@@ -215,7 +218,9 @@ export default function Home() {
   };
 
   // ─── فتح نافذة الإعلان: الإعدادات والجلسة من الخادم حصراً ───
-  // لا إعلان مُعد على الخادم = رسالة واضحة ولا مكافأة (لا عدّاد محايد)
+  // لا إعلان مُعد على الخادم = رسالة واضحة ولا مكافأة (لا عدّاد محايد).
+  // صفحة الويب تعرض إعلان الويب فقط (provider=webview) — إعلانات
+  // Start.io/AdMob تطبيقية حصراً ولا تُمنح من صفحة الويب أبداً.
   const openAdModal = useCallback(async () => {
     try {
       const cfgRes = await fetch("/api/ads/config");
@@ -236,8 +241,20 @@ export default function Home() {
         setPendingDownload(null);
         return;
       }
-      setAdSession({ sessionId: data.sessionId, durationSec: data.durationSec });
-      setAdCode(cfg.code || null);
+      // مزوّد غير ويبي (startio/admob) = لا مساحة إعلانية هنا —
+      // الجلسة اليتيمة تُحذف على الخادم تلقائياً بلا أي منح
+      if (data.provider && data.provider !== "webview") {
+        setError("لا يوجد إعلان متاح حالياً، حاول بعد قليل");
+        setPendingDownload(null);
+        return;
+      }
+      setAdSession({
+        sessionId: data.sessionId,
+        durationSec: data.durationSec,
+        provider: data.provider,
+      });
+      // كود الإعلان من الجلسة أولاً (أحدث قيمة من الخادم) ثم الإعداد
+      setAdCode(data.code || cfg.code || null);
       setAdOpen(true);
     } catch {
       setError("تعذر الاتصال بالخادم — حاول بعد قليل");
