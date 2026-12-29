@@ -29,6 +29,10 @@ export const CONFIG = {
   // حد معدل الطلبات لكل IP — يحمي من الضغط والسكربتات
   RATE_LIMIT_ANALYZE_PER_MIN: 12,
   RATE_LIMIT_DOWNLOAD_PER_MIN: 8,
+  // حد معدل إضافي لكل (IP + deviceId) — يمنع استنزاف المحاولات بتزوير الترويسة
+  RATE_LIMIT_QUOTA_PER_MIN: 30,
+  RATE_LIMIT_DEVICE_DOWNLOAD_PER_MIN: 6,
+  RATE_LIMIT_ADS_PER_MIN: 10,
 
   // مهلة التحميل الواحد
   DOWNLOAD_TIMEOUT_SEC: 900,
@@ -52,6 +56,17 @@ export const CONFIG = {
     SOCIAL_BAR_KEY: process.env.AD_SOCIAL_BAR_KEY || "",
     POPUNDER_KEY: process.env.AD_POPUNDER_KEY || "",
   },
+
+  // ═══ الإعلان البديل (ويب: Adsterra / PropellerAds خارج Google Play) ═══
+  // القيمة الأولية من env — ويُعدّل لاحقاً من لوحة المالك الخادمية:
+  //   POST /api/admin/ads-config (Authorization: Bearer ADMIN_TOKEN)
+  // العميل يسحب الإعداد من الخادم دائماً — لا إعلان مُعد = لا مكافأة إطلاقاً
+  WEB_AD_CODE: process.env.AD_WEB_CODE || "",
+  WEB_AD_DURATION_SEC: 15,
+
+  // ═══ لوحة المالك الخادمية ═══
+  // رمز حقيقي على الخادم (وليس داخل التطبيق) — استخدم رمزاً طويلاً عشوائياً
+  ADMIN_TOKEN: process.env.ADMIN_TOKEN || "",
 } as const;
 
 export type Config = typeof CONFIG;
