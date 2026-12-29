@@ -8,44 +8,62 @@ import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import com.videodownloader.app.BuildConfig
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 // ═══════════════════════════════════════════════════════════════
 // مدير الإعلانات — «شاهد إعلاناً ← احصل على محاولة»
 //
-// المسار الأساسي: إعلان AdMob مكافئ (يُحمّل مسبقاً)
-// المسار الاحتياطي: عدّاد 15 ثانية داخل التطبيق (نفس سلوك الويب)
-//   — نقطة الربط لشبكات Adsterra / PropellerAds عبر WebView
+// التحقق من المكافأة آمن خادمياً عبر AdMob SSV:
+//   قبل كل عرض تُضبط ServerSideVerificationOptions بمعرّف الجهاز،
+//   وبعد الإتمام تستدعي خوادم Google نقطة /api/admob/ssv على الخادم
+//   وتتحقق من التوقيع الرقمي ثم تمنح المحاولة — العميل لا يمنح
+//   نفسه شيئاً إطلاقاً.
 //
-// الحماية مطابقة لمنطق الخادم:
-//   فاصل ≥ 20 ثانية بين مكافأتين + سقف 20 إعلاناً يومياً
+// الحد اليومي والفاصل الزمني يقاسان على الخادم (UTC) حصراً —
+// العدادات المحلية أُزيلت نهائياً (لا SharedPreferences ولا ساعة جهاز):
+//   واجهة المستخدم تقرأ adsWatchedToday و secondsUntilNextAd من /api/quota.
+//
+// حماية سياسات الإعلانات والبطارية:
+//   backoff أسّي عند فشل preload (30 ث → 10 دقائق) يمنع عاصفة الطلبات،
+//   وعرض واحد فقط في نفس اللحظة، ولا reload مكرر أثناء العرض.
 // ═══════════════════════════════════════════════════════════════
 
-class AdManager(context: Context) {
+class AdManager(
+    context: Context,
+    private val deviceIdProvider: () -> String
+) {
 
     companion object {
-        const val AD_DURATION_SEC = 15
+        // مرجع عرض فقط — الحقيقة المعتمدة قيم الخادم في /api/quota
         const val MIN_INTERVAL_SEC = 20
         const val DAILY_CAP = 20
 
-        private const val PREFS = "vd_ads"
-        private const val KEY_LAST = "last_ad_at"
-        private const val KEY_DATE = "ad_date"
-        private const val KEY_COUNT = "ad_count"
+        // backoff أسّي عند فشل التحميل — ثوانٍ قبل المحاولة التالية
+        private val BACKOFF_STEPS_SEC = longArrayOf(30, 60, 120, 300, 600)
     }
 
     private val appContext = context.applicationContext
-    private val sp = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private var rewarded: RewardedAd? = null
     private var loading = false
+    private var showing = false
+    private var failCount = 0
+    private var lastFailAt = 0L
 
-    /** تحميل الإعلان مسبقاً — يُستدعى عند الإقلاع وبعد كل مشاهدة */
+    /**
+     * تحميل الإعلان مسبقاً — يُستدعى عند الإقلاع وبعد كل مشاهدة.
+     * مع backoff أسّي عند الفشل المتكرر (حماية البطارية ومنع حظر الطلبات).
+     */
     fun preload() {
-        if (loading || rewarded != null) return
+        if (loading || rewarded != null || showing) return
+        if (failCount > 0) {
+            val step = BACKOFF_STEPS_SEC[
+                (failCount - 1).coerceAtMost(BACKOFF_STEPS_SEC.lastIndex)
+            ]
+            val elapsedSec = (System.currentTimeMillis() - lastFailAt) / 1000
+            if (elapsedSec < step) return
+        }
         loading = true
         RewardedAd.load(
             appContext,
@@ -55,11 +73,16 @@ class AdManager(context: Context) {
                 override fun onAdLoaded(ad: RewardedAd) {
                     rewarded = ad
                     loading = false
+                    failCount = 0
+                    // ضبط SSV فور التحميل — يُعاد ضبطها قبل العرض أيضاً احتياطاً
+                    ad.serverSideVerificationOptions = buildSsvOptions()
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
                     rewarded = null
                     loading = false
+                    failCount += 1
+                    lastFailAt = System.currentTimeMillis()
                 }
             }
         )
@@ -68,30 +91,19 @@ class AdManager(context: Context) {
     val isReady: Boolean
         get() = rewarded != null
 
-    /** فحص الحماية قبل العرض — نسخة محلية من قواعد الخادم */
-    fun canShowNow(): Boolean {
-        val today = utcToday()
-        if (sp.getString(KEY_DATE, null) != today) return true   // يوم جديد
-        if (sp.getInt(KEY_COUNT, 0) >= DAILY_CAP) return false
-        val elapsedSec = (System.currentTimeMillis() - sp.getLong(KEY_LAST, 0)) / 1000
-        if (elapsedSec < MIN_INTERVAL_SEC) return false
-        return true
-    }
-
-    /** الثواني المتبقية حتى يُسمح بإعلان جديد */
-    fun secondsUntilNextAd(): Int {
-        val elapsedSec = (System.currentTimeMillis() - sp.getLong(KEY_LAST, 0)) / 1000
-        val remain = MIN_INTERVAL_SEC - elapsedSec
-        return if (remain > 0) remain.toInt() else 0
-    }
-
-    fun adsWatchedToday(): Int =
-        if (sp.getString(KEY_DATE, null) == utcToday()) sp.getInt(KEY_COUNT, 0) else 0
+    /** خيارات SSV — user_id = معرّف الجهاز يصل الخادم مع استدعاء Google */
+    private fun buildSsvOptions(): ServerSideVerificationOptions =
+        ServerSideVerificationOptions.Builder()
+            .setUserId(deviceIdProvider())
+            .build()
 
     /**
      * عرض الإعلان المكافئ الجاهز.
-     * يعيد false إن لم يوجد إعلان محمّل أو خرق الحماية —
-     * عندها تعرض الواجهة العدّاد التجريبي (15 ثانية) بديلاً عنه.
+     * يعيد false إن لم يوجد إعلان محمّل أو كان عرض آخر جارياً —
+     * عندها تعرض الواجهة البديل من الخادم أو رسالة عدم التوفر.
+     *
+     * onEarned تُستدعى فقط عند الإتمام الفعلي (onUserEarnedReward) —
+     * عندها تسجّل Google المكافأة خادمياً عبر SSV دون أي تصرف من العميل.
      */
     fun tryShow(
         activity: Activity,
@@ -99,44 +111,28 @@ class AdManager(context: Context) {
         onDismissed: () -> Unit
     ): Boolean {
         val ad = rewarded ?: return false
-        if (!canShowNow()) return false
+        if (showing) return false
 
+        showing = true
+        ad.serverSideVerificationOptions = buildSsvOptions()
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
+                showing = false
                 rewarded = null
                 preload()
                 onDismissed()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                showing = false
                 rewarded = null
                 preload()
                 onDismissed()
             }
         }
         ad.show(activity) { _ ->
-            markShown()
             onEarned()
         }
         return true
     }
-
-    /** تسجيل إتمام العدّاد التجريبي (المسار الاحتياطي) */
-    fun markFallbackShown() = markShown()
-
-    // ═══════════ أدوات خاصة ═══════════
-
-    private fun markShown() {
-        val today = utcToday()
-        val count =
-            if (sp.getString(KEY_DATE, null) == today) sp.getInt(KEY_COUNT, 0) + 1 else 1
-        sp.edit()
-            .putString(KEY_DATE, today)
-            .putInt(KEY_COUNT, count)
-            .putLong(KEY_LAST, System.currentTimeMillis())
-            .apply()
-    }
-
-    private fun utcToday(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 }

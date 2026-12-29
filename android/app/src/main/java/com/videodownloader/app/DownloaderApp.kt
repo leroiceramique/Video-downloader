@@ -18,7 +18,7 @@ import java.net.URL
 // ═══════════════════════════════════════════════════════════════
 // فئة التطبيق — تهيئة التفضيلات والإعلانات مرة واحدة
 // + إبقاء الخادم مستيقظاً ما دام التطبيق في المقدمة:
-// خادم Render المجاني يتعطّل بعد 15 دقيقة خمول فأول تحميل يصبح
+// خادم Render المجاني يتعطل بعد 15 دقيقة خمول فأول تحميل يصبح
 // بطيئاً جداً (~50 ثانية إقلاع بارد) — ping كل 4 دقائق يمنع ذلك
 // ═══════════════════════════════════════════════════════════════
 
@@ -35,7 +35,9 @@ class DownloaderApp : Application() {
     override fun onCreate() {
         super.onCreate()
         prefs = AppPrefs(this)
-        adManager = AdManager(this)
+        // معرّف الجهاز يُمرّر إلى AdManager ليصبح user_id في AdMob SSV —
+        // بهذا تُنسب المكافأة الخادمية للجهاز الذي شاهد الإعلان فعلاً
+        adManager = AdManager(this) { prefs.deviceId }
         MobileAds.initialize(this) { }
         adManager.preload()
         registerActivityLifecycleCallbacks(KeepAliveLifecycle())

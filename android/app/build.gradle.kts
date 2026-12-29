@@ -13,23 +13,27 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.3.1"
+        versionCode = 6
+        versionName = "1.4.0"
 
         // ═══════════════════════════════════════════════════════════
-        // الإعدادات المهمة — عدّل قبل البناء:
+        // الإعدادات المهمة:
         // 1) API_BASE_URL: رابط تطبيق الويب المنشور على Render
-        // 2) ADMOB_REWARDED_ID: وحدة الإعلان المكافئ من حساب AdMob
+        // 2) معرّفات الإعلانات: debug = معرّفات الاختبار الرسمية من
+        //    Google (إشعار الإصلاح #6)، وrelease يُعاد تعريفها أدناه
+        //    بالمعرّفات الحقيقية حصراً — حماية حساب AdMob من النقرات
+        //    غير الصالحة أثناء التطوير وضمان فصل البيئتين
         // ═══════════════════════════════════════════════════════════
         buildConfigField("String", "API_BASE_URL", "\"https://video-downloader-1-938d.onrender.com\"")
+        // وحدة الاختبار الرسمية للمكافئ من Google — debug فقط
         buildConfigField(
             "String",
             "ADMOB_REWARDED_ID",
-            "\"ca-app-pub-4923241032495065/2823089860\""
+            "\"ca-app-pub-3940256099942544/5224354917\""
         )
-        // معرّف تطبيق AdMob — استبدله بمعرّفك الحقيقي عند التسجيل
+        // معرّف تطبيق AdMob للاختبار الرسمي — debug فقط
         manifestPlaceholders["ADMOB_APP_ID"] =
-            "ca-app-pub-4923241032495065~4696116725"
+            "ca-app-pub-3940256099942544~3347511713"
     }
 
     signingConfigs {
@@ -54,6 +58,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // المعرّفات الحقيقية — release فقط (تُعيد تعريف قيم debug)
+            buildConfigField(
+                "String",
+                "ADMOB_REWARDED_ID",
+                "\"ca-app-pub-4923241032495065/2823089860\""
+            )
+            manifestPlaceholders["ADMOB_APP_ID"] =
+                "ca-app-pub-4923241032495065~4696116725"
             if (file("../keystore/release.keystore").exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -104,7 +116,8 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
 
-    // الإعلان المكافئ (15 ثانية → محاولة إضافية)
+    // الإعلان المكافئ — مكافأته تُتحقّق خادمياً عبر AdMob SSV
+    // (خيارات ServerSideVerificationOptions في AdManager + /api/admob/ssv)
     implementation("com.google.android.gms:play-services-ads:23.2.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
