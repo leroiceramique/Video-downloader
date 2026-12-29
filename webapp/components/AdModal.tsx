@@ -2,33 +2,54 @@
 
 // ═══════════════════════════════════════════════════════════════
 // نافذة الإعلان — نظام «شاهد إعلاناً ← احصل على محاولة»
-// حالياً: إعلان تجريبي بعدّاد 15 ثانية.
+// الإعداد يأتي من الخادم حصراً (GET /api/ads/config) والجلسة من
+// POST /api/ads/session — لا إعلان مُعد = لا مكافأة إطلاقاً.
 //
-// للربط الحقيقي لاحقاً (Adsterra / PropellerAds):
-// 1) ضع المفاتيح في .env.local → AD_PROVIDER, AD_BANNER_KEY ...
-// 2) ضع كود البانر داخل <AdStage> أدناه مكان «موضع الإعلان».
-// 3) امنح المكافأة فقط بعد تأكيد الشبكة (S2S Postback) في /api/ad-reward
+// المكافأة لا تُمنح إلا عبر /api/ad-reward بجلسة صالحة وزمن مقاس
+// بساعة الخادم — تسريع ساعة المتصفح أو إعادة الطلبات لا يفيد.
 // ═══════════════════════════════════════════════════════════════
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconPlay, IconCheck } from "@/components/icons";
-import { CONFIG } from "@/lib/config";
 
 interface AdModalProps {
   open: boolean;
+  /** كود الشبكة الإعلانية من الخادم (وسم script/iframe أو رابط مباشر) */
+  code: string | null;
+  /** مدة العدّاد — من الخادم عبر جلسة الإعلان */
+  durationSec: number;
   onComplete: () => boolean | Promise<boolean>;
   onClose: () => void;
   busy?: boolean;
 }
 
-export default function AdModal({ open, onComplete, onClose, busy }: AdModalProps) {
-  const [seconds, setSeconds] = useState<number>(CONFIG.AD_DURATION_SEC);
+/** غلاف صفحة HTML للكود داخل iframe — تُنفّذ السكربتات داخل الإطار المعزول */
+function adDocument(code: string): string {
+  return `
+<!DOCTYPE html><html><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
+  body{display:flex;align-items:center;justify-content:center}
+</style></head><body>${code}</body></html>`.trim();
+}
+
+export default function AdModal({
+  open,
+  code,
+  durationSec,
+  onComplete,
+  onClose,
+  busy,
+}: AdModalProps) {
+  const [seconds, setSeconds] = useState<number>(durationSec);
   const [claimed, setClaimed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
 
   useEffect(() => {
     if (!open) {
-      setSeconds(CONFIG.AD_DURATION_SEC);
+      setSeconds(durationSec);
       setClaimed(false);
       setError(null);
       return;
@@ -37,11 +58,23 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
       setSeconds((s) => (s > 0 ? s - 1 : 0));
     }, 1000);
     return () => clearInterval(t);
+    // durationSec ثابت أثناء فتح النافذة — لا نعيدها عند تغيّره
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // إعادة بناء الإطار عند كل فتح — الإعلان يُحمّل مرة واحدة لكل مشاهدة
+  // (منع إعادة التحميل/التكرار — متوافق مع سياسات الإعلانات)
+  useEffect(() => {
+    if (!open && frameRef.current) {
+      frameRef.current.srcdoc = "";
+      frameRef.current.src = "about:blank";
+    }
   }, [open]);
 
   if (!open) return null;
 
   const done = seconds <= 0;
+  const trimmed = (code ?? "").trim();
 
   const handleClaim = async () => {
     setError(null);
@@ -64,24 +97,34 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
         </p>
 
         <div className="ad-stage">
-          {/* ═══ موضع الإعلان الحقيقي — ضع كود الشبكة الإعلانية هنا عند الربط ═══ */}
-          {CONFIG.ADS.PROVIDER && CONFIG.ADS.BANNER_KEY ? (
-            // عند الربط: أدرج هنا كود Adsterra banner (atOptions / iframe)
-            <div id="real-ad-slot" />
+          {trimmed ? (
+            <iframe
+              ref={frameRef}
+              title="إعلان"
+              className="ad-frame"
+              sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+              src={
+                trimmed.startsWith("http://") || trimmed.startsWith("https://")
+                  ? trimmed
+                  : undefined
+              }
+              srcDoc={
+                trimmed.startsWith("http://") || trimmed.startsWith("https://")
+                  ? undefined
+                  : adDocument(trimmed)
+              }
+              style={{ width: "100%", height: 240, border: 0, borderRadius: 12 }}
+            />
           ) : (
             <div className="ad-creative">
-              <span className="tag">إعلان تجريبي</span>
-              <h4>مساحة إعلانية مخصّصة</h4>
-              <p>
-                سيظهر هنا إعلان Adsterra أو PropellerAds بعد ربط مفاتيح حسابك.
-                المكافأة تُمنح من الخادم بعد اكتمال العداد.
-              </p>
-              {!done && <div className="ad-count">{seconds} ث</div>}
-              {done && (
-                <div className="ad-count">
-                  <IconCheck size={18} /> اكتمل
-                </div>
-              )}
+              <h4>لا يوجد إعلان متاح حالياً، حاول بعد قليل</h4>
+              <p>لم يُضبط أي إعلان على الخادم بعد — لا توجد مكافأة متاحة الآن.</p>
+            </div>
+          )}
+          {trimmed && !done && <div className="ad-count">{seconds} ث</div>}
+          {trimmed && done && (
+            <div className="ad-count">
+              <IconCheck size={18} /> اكتمل
             </div>
           )}
         </div>
@@ -92,25 +135,27 @@ export default function AdModal({ open, onComplete, onClose, busy }: AdModalProp
           <button className="btn btn-ghost" onClick={onClose} disabled={busy}>
             لاحقاً
           </button>
-          <button
-            className="btn btn-ad"
-            onClick={handleClaim}
-            disabled={!done || claimed || busy}
-          >
-            {busy ? (
-              <>
-                <span className="spinner" /> جاري التحقق
-              </>
-            ) : claimed ? (
-              <>
-                <IconCheck size={16} /> تم منح المحاولة
-              </>
-            ) : done ? (
-              "احصل على محاولتك"
-            ) : (
-              `انتظر ${seconds} ثانية`
-            )}
-          </button>
+          {trimmed && (
+            <button
+              className="btn btn-ad"
+              onClick={handleClaim}
+              disabled={!done || claimed || busy}
+            >
+              {busy ? (
+                <>
+                  <span className="spinner" /> جاري التحقق
+                </>
+              ) : claimed ? (
+                <>
+                  <IconCheck size={16} /> تم منح المحاولة
+                </>
+              ) : done ? (
+                "احصل على محاولتك"
+              ) : (
+                `انتظر ${seconds} ثانية`
+              )}
+            </button>
+          )}
         </div>
       </div>
     </div>

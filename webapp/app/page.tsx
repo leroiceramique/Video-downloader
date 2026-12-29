@@ -26,6 +26,7 @@ import { CONFIG } from "@/lib/config";
 // ═══════════════════════════════════════════════════════════════
 // SnagLoad — واجهة تحميل الفيديو والصوت
 // التدفق: رابط ← تحليل ← اختيار الجودة ← محاولة مجانية أو مشاهدة إعلان
+// الإعلان: الإعداد والجلسة من الخادم حصراً — لا جلسة = لا مكافأة
 // ═══════════════════════════════════════════════════════════════
 
 interface VideoFormat {
@@ -53,6 +54,12 @@ interface Quota {
   totalAttempts: number;
   canDownload: boolean;
   resetsAtMs: number | null;
+}
+
+/** جلسة مشاهدة إعلان الويب — يمنحها الخادم ولا تُمنح بدونها مكافأة */
+interface AdSession {
+  sessionId: string;
+  durationSec: number;
 }
 
 interface JobState {
@@ -142,6 +149,8 @@ export default function Home() {
   const [error, setError] = useState("");
   const [adOpen, setAdOpen] = useState(false);
   const [adBusy, setAdBusy] = useState(false);
+  const [adSession, setAdSession] = useState<AdSession | null>(null);
+  const [adCode, setAdCode] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [pendingDownload, setPendingDownload] = useState<{
     kind: "video" | "audio";
@@ -205,6 +214,37 @@ export default function Home() {
     }
   };
 
+  // ─── فتح نافذة الإعلان: الإعدادات والجلسة من الخادم حصراً ───
+  // لا إعلان مُعد على الخادم = رسالة واضحة ولا مكافأة (لا عدّاد محايد)
+  const openAdModal = useCallback(async () => {
+    try {
+      const cfgRes = await fetch("/api/ads/config");
+      const cfg = await cfgRes.json();
+      if (!cfg.ok || !cfg.available) {
+        setError("لا يوجد إعلان متاح حالياً، حاول بعد قليل");
+        setPendingDownload(null);
+        return;
+      }
+      const res = await fetch("/api/ads/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId: getDeviceId() }),
+      });
+      const data = await res.json();
+      if (!data.ok || !data.sessionId) {
+        setError(data.error || "لا يوجد إعلان متاح حالياً، حاول بعد قليل");
+        setPendingDownload(null);
+        return;
+      }
+      setAdSession({ sessionId: data.sessionId, durationSec: data.durationSec });
+      setAdCode(cfg.code || null);
+      setAdOpen(true);
+    } catch {
+      setError("تعذر الاتصال بالخادم — حاول بعد قليل");
+      setPendingDownload(null);
+    }
+  }, []);
+
   // ─── بدء التحميل (مع نظام المحاولات) ───
   const startDownload = async (
     kind: "video" | "audio",
@@ -230,7 +270,7 @@ export default function Home() {
       if (res.status === 402 && data.needAd) {
         setQuota(data.quota);
         setPendingDownload({ kind, format });
-        setAdOpen(true);
+        await openAdModal();
         return false;
       }
       if (!data.ok) {
@@ -319,22 +359,33 @@ export default function Home() {
 
   useEffect(() => () => stopPolling(), []);
 
-  // ─── إتمام الإعلان ───
+  // ─── إتمام الإعلان (جلسة خادمية + زمن بساعة الخادم) ───
   const handleAdComplete = async (): Promise<boolean> => {
     setAdBusy(true);
     try {
+      if (!adSession?.sessionId) {
+        setError("جلسة الإعلان غير صالحة — أعد المحاولة");
+        setTimeout(() => setAdOpen(false), 1200);
+        setAdBusy(false);
+        return false;
+      }
       const res = await fetch("/api/ad-reward", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ deviceId: getDeviceId() }),
+        body: JSON.stringify({
+          deviceId: getDeviceId(),
+          sessionId: adSession.sessionId,
+        }),
       });
       const data = await res.json();
       setQuota(data.quota);
       if (!data.ok) {
         setError(data.error || "تعذر منح المكافأة");
         setTimeout(() => setAdOpen(false), 1200);
+        setAdBusy(false);
         return false;
       }
+      setAdSession(null);
       // إكمال التحميل المعلّق تلقائياً بعد المكافأة
       setTimeout(async () => {
         setAdOpen(false);
@@ -641,8 +692,7 @@ export default function Home() {
         </div>
         <p className="muted">
           محاولة واحدة مجانية كل 24 ساعة لكل جهاز. بعدها، كل محاولة إضافية
-          تُفتح بمشاهدة إعلان قصير ({CONFIG.AD_DURATION_SEC} ثانية) — بدون
-          حسابات ولا اشتراكات. الحد الأقصى للملف {CONFIG.MAX_FILE_SIZE_MB} ميجابايت،
+          تُفتح بمشاهدة إعلان قصير — بدون حسابات ولا اشتراكات. الحد الأقصى للملف {CONFIG.MAX_FILE_SIZE_MB} ميجابايت،
           والتحميلات تعمل عبر طابور ذكي يضمن استقرار الخادم تحت الضغط.
         </p>
       </div>
@@ -666,10 +716,13 @@ export default function Home() {
 
       <AdModal
         open={adOpen}
+        code={adCode}
+        durationSec={adSession?.durationSec ?? CONFIG.WEB_AD_DURATION_SEC}
         onComplete={handleAdComplete}
         onClose={() => {
           if (!adBusy) {
             setAdOpen(false);
+            setAdSession(null);
             setPendingDownload(null);
           }
         }}
