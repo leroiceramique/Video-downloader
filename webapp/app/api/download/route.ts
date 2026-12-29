@@ -1,11 +1,18 @@
 // POST /api/download — بدء تحميل: تحقق المحاولة ← استهلاكها ← إضافة للطابور
-// حماية: حد معدل لكل IP ولكل (IP + deviceId) + Firebase App Check اختياري
+// حماية: حد معدل لكل IP ولكل (IP + deviceId) + حد الأجهزة الجديدة لكل IP
+// يومياً + Firebase App Check اختياري
 import { NextRequest, NextResponse } from "next/server";
-import { CONFIG } from "@/lib/config";
-import { consumeAttempt, getQuota, rateLimit, rateLimitPair } from "@/lib/store";
+import {
+  checkNewDevicePerIp,
+  consumeAttempt,
+  getQuota,
+  rateLimit,
+  rateLimitPair,
+} from "@/lib/store";
 import { enqueueJob } from "@/lib/queue";
 import { getClientIp, extractUrl, isValidUrl, safeHeight, safeAbr } from "@/lib/utils";
 import { verifyAppCheck } from "@/lib/appcheck";
+import { CONFIG } from "@/lib/config";
 
 export const dynamic = "force-dynamic";
 
@@ -66,6 +73,17 @@ export async function POST(req: NextRequest) {
       { ok: false, error: ac.reason ?? "تحقق التطبيق فشل" },
       { status: 401 }
     );
+  }
+
+  // حد الأجهزة الجديدة لكل IP يومياً — قبل استهلاك المحاولة حتى لا يُنشأ
+  // جهاز وهمي يستنزف محاولته المجانية اليومية
+  const nd = checkNewDevicePerIp(
+    ip,
+    deviceId,
+    CONFIG.RATE_LIMIT_NEW_DEVICES_PER_IP_PER_DAY
+  );
+  if (!nd.ok) {
+    return NextResponse.json({ ok: false, error: nd.reason }, { status: 429 });
   }
 
   // نظام المحاولات: 1 مجانية يومياً ثم إعلان لكل محاولة

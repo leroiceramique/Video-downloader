@@ -1,9 +1,18 @@
-// POST /api/ads/session — بدء جلسة مشاهدة إعلان الويب البديل
-// تُنشأ الجلسة قبل عرض العدّاد: الخادم يسجّل لحظة البدء بساعته،
-// ولن يُقبل طلب المكافأة إلا بعد اكتمال المدة على ساعة الخادم حصراً —
-// تسريع ساعة الجهاز أو اعتراض الطلبات لا يفيد.
+// POST /api/ads/session — بدء جلسة مشاهدة إعلان
+// موحّدة لكل المزوّدين (startio/webview): تُنشأ الجلسة قبل عرض الإعلان،
+// الخادم يسجّل لحظة البدء بساعته، ولن يُقبل طلب المكافأة إلا بعد
+// اكتمال المدة على ساعة الخادم حصراً — تسريع ساعة الجهاز أو اعتراض
+// الطلبات لا يفيد. الاستجابة تحمل بيانات الإعلان (provider + adHtml)
+// من الخادم حصراً — لا شيء مخزّن محلياً في العميل.
 import { NextRequest, NextResponse } from "next/server";
-import { createAdSession, rateLimit, rateLimitPair } from "@/lib/store";
+import {
+  checkNewDevicePerIp,
+  createAdSession,
+  rateLimit,
+  rateLimitPair,
+  s2sEnabled,
+  signS2s,
+} from "@/lib/store";
 import { getClientIp } from "@/lib/utils";
 import { verifyAppCheck } from "@/lib/appcheck";
 import { CONFIG } from "@/lib/config";
@@ -46,6 +55,17 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // حد الأجهزة الجديدة لكل IP يومياً — يقلل التحايل بتدوير المعرّف
+  // (قبل getDevice حتى لا يُنشأ جهاز وهمي في المخزن)
+  const nd = checkNewDevicePerIp(
+    ip,
+    deviceId,
+    CONFIG.RATE_LIMIT_NEW_DEVICES_PER_IP_PER_DAY
+  );
+  if (!nd.ok) {
+    return NextResponse.json({ ok: false, error: nd.reason }, { status: 429 });
+  }
+
   const result = createAdSession(deviceId);
   if (!result.ok) {
     // لا إعلان مُعد → 404 · فاصل/سقف → 429
@@ -59,5 +79,13 @@ export async function POST(req: NextRequest) {
     ok: true,
     sessionId: result.sessionId,
     durationSec: result.durationSec,
+    provider: result.provider,
+    // بيانات الإعلان من الخادم حصراً (adHtml لمزوّد الويب)
+    code: result.code ?? undefined,
+    // رابط S2S Postback للشبكة الإعلانية — يُفعّل عند ضبط AD_S2S_SECRET
+    s2sUrl:
+      s2sEnabled() && result.sessionId
+        ? `${req.nextUrl.origin}/api/ads/postback?s2s=${signS2s(result.sessionId)}`
+        : undefined,
   });
 }

@@ -1,20 +1,23 @@
 // ═══════════════════════════════════════════════════════════════
-// POST /api/ad-reward — منح محاولة بعد إتمام مشاهدة إعلان الويب البديل
+// POST /api/ad-reward — منح محاولة بعد إتمام مشاهدة إعلان
 //
-// المساران الآمنان للمنح الآن:
+// المسارات الآمنة للمنح:
 //   1) AdMob الحقيقي → خوادم Google تستدعي GET /api/admob/ssv تلقائياً
 //      بعد التحقق من التوقيع الرقمي — العميل لا يستدعي هذه النقطة في هذا المسار.
-//   2) إعلان الويب البديل (Adsterra/PropellerAds) → هذه النقطة، وتتطلب:
+//   2) S2S Postback من الشبكة → GET /api/ads/postback — مُنحت مباشرة،
+//      وهنا يعاد ok بدون منح مزدوج (idempotent).
+//   3) إعلان الويب / Start.io → هذه النقطة، وتتطلب:
 //        a) جلسة مسبقة من POST /api/ads/session (خادمها هو من أنشأها)
 //        b) زمن مشاهدة مقاس بساعة الخادم ≥ مدة الإعلان
 //        c) الفاصل الزمني (20 ث) + السقف اليومي (20) على الخادم
-//   لا جلسة = لا منح — العدّاد المحايد الفارغ لم يعد يمنح شيئاً أبداً.
+//   لا جلسة = لا منح — العدّاد المحايد الفارغ لا يمنح شيئاً أبداً.
 // ═══════════════════════════════════════════════════════════════
 import { NextRequest, NextResponse } from "next/server";
 import {
   consumeAdSession,
   getQuota,
   grantAdReward,
+  markSessionGranted,
   rateLimit,
   rateLimitPair,
 } from "@/lib/store";
@@ -67,12 +70,17 @@ export async function POST(req: NextRequest) {
   }
 
   // 1) التحقق من الجلسة — زمن المشاهدة بساعة الخادم حصراً
+  // (إن مُنحت مسبقاً عبر S2S Postback يعيد alreadyGranted بلا منح مزدوج)
   const session = consumeAdSession(sessionId, deviceId);
   if (!session.ok) {
     return NextResponse.json(
       { ok: false, error: session.reason, quota: getQuota(deviceId) },
       { status: 403 }
     );
+  }
+
+  if (session.alreadyGranted) {
+    return NextResponse.json({ ok: true, quota: getQuota(deviceId), alreadyGranted: true });
   }
 
   // 2) الفاصل الزمني والسقف اليومي — قرار الخادم وحده
@@ -83,5 +91,7 @@ export async function POST(req: NextRequest) {
       { status: 429 }
     );
   }
+  // 3) تسجيل الجلسة كمُنحت — حماية من إعادة المطالبة
+  markSessionGranted(sessionId);
   return NextResponse.json({ ok: true, quota: result.quota });
 }

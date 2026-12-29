@@ -1,9 +1,15 @@
 // GET /api/quota?deviceId=... — حالة محاولات الجهاز (حقيقة الخادم حصراً)
-// حماية: حد معدل لكل IP ولكل (IP + deviceId) + Firebase App Check اختياري
-// الحقول المُعادَة (adsWatchedToday/secondsUntilNextAd) هي المصدر الوحيد
-// الذي تعتمده الواجهة — العدادات المحلية أُزيلت من التطبيق نهائياً.
+// حماية: حد معدل لكل IP ولكل (IP + deviceId) + حد الأجهزة الجديدة لكل IP
+// يومياً + Firebase App Check اختياري. الحقول المُعادَة
+// (adsWatchedToday/secondsUntilNextAd) هي المصدر الوحيد الذي تعتمده
+// الواجهة — العدادات المحلية أُزيلت من التطبيق نهائياً.
 import { NextRequest, NextResponse } from "next/server";
-import { getQuota, rateLimit, rateLimitPair } from "@/lib/store";
+import {
+  checkNewDevicePerIp,
+  getQuota,
+  rateLimit,
+  rateLimitPair,
+} from "@/lib/store";
 import { getClientIp } from "@/lib/utils";
 import { verifyAppCheck } from "@/lib/appcheck";
 import { CONFIG } from "@/lib/config";
@@ -31,6 +37,16 @@ export async function GET(req: NextRequest) {
       { ok: false, error: ac.reason ?? "تحقق التطبيق فشل" },
       { status: 401 }
     );
+  }
+
+  // حد الأجهزة الجديدة لكل IP يومياً — قبل getQuota حتى لا يُنشأ جهاز وهمي
+  const nd = checkNewDevicePerIp(
+    ip,
+    deviceId,
+    CONFIG.RATE_LIMIT_NEW_DEVICES_PER_IP_PER_DAY
+  );
+  if (!nd.ok) {
+    return NextResponse.json({ ok: false, error: nd.reason }, { status: 429 });
   }
 
   const quota = getQuota(deviceId);
