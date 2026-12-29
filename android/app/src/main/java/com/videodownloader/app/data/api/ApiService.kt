@@ -1,7 +1,10 @@
 package com.videodownloader.app.data.api
 
+import com.videodownloader.app.data.AdConfigResponse
 import com.videodownloader.app.data.AdRewardRequest
 import com.videodownloader.app.data.AdRewardResponse
+import com.videodownloader.app.data.AdSessionRequest
+import com.videodownloader.app.data.AdSessionResponse
 import com.videodownloader.app.data.AnalyzeBody
 import com.videodownloader.app.data.AnalyzeResponse
 import com.videodownloader.app.data.CancelResponse
@@ -35,9 +38,21 @@ interface ApiService {
     @POST("api/download")
     suspend fun startDownload(@Body body: DownloadRequest): Response<DownloadStartResponse>
 
-    /** منح محاولة إضافية بعد إتمام مشاهدة الإعلان (فاصل 20 ث + سقف 20 يومياً) */
+    /**
+     * مكافأة إعلان الويب البديل — تتطلب جلسة من POST api/ads/session.
+     * ملاحظة: مكافأة AdMob الحقيقية لا تمر هنا — خوادم Google تستدعي
+     * GET api/admob/ssv مباشرة بعد التحقق من التوقيع الرقمي.
+     */
     @POST("api/ad-reward")
     suspend fun claimAdReward(@Body body: AdRewardRequest): Response<AdRewardResponse>
+
+    /** إعدادات إعلان الويب البديل — تُسحب من الخادم دائماً */
+    @GET("api/ads/config")
+    suspend fun adConfig(): Response<AdConfigResponse>
+
+    /** بدء جلسة مشاهدة — الخادم يقرّر التوفر ويسجّل لحظة البدء بساعته */
+    @POST("api/ads/session")
+    suspend fun startAdSession(@Body body: AdSessionRequest): Response<AdSessionResponse>
 
     /** حالة محاولات الجهاز */
     @GET("api/quota")

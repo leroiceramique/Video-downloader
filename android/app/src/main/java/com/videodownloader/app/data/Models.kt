@@ -96,7 +96,9 @@ data class Quota(
     @Serializable(with = TolerantInt::class) val totalAttempts: Int = 0,
     val canDownload: Boolean = false,
     @Serializable(with = TolerantLong::class) val resetsAtMs: Long? = null,
-    @Serializable(with = TolerantInt::class) val adsWatchedToday: Int = 0
+    @Serializable(with = TolerantInt::class) val adsWatchedToday: Int = 0,
+    // الثواني المتبقية قبل السماح بإعلان جديد — حقيقة الخادم (UTC) بدل العدّاد المحلي
+    @Serializable(with = TolerantInt::class) val secondsUntilNextAd: Int? = null
 )
 
 @Serializable
@@ -157,9 +159,16 @@ data class JobResponse(
 )
 
 // ═══════════ مكافأة الإعلان ═══════════
-
+// المساران:
+//   1) AdMob حقيقي → خوادم Google تستدعي /api/admob/ssv بعد التحقق
+//      من التوقيع — العميل لا يستدعي ad-reward في هذا المسار أبداً.
+//   2) إعلان ويب بديل → هذا الطلب يتطلب جلسة صالحة من POST /api/ads/session
+//      وزمن مشاهدة مقاس بساعة الخادم — لا جلسة = لا منح (العدّاد المحايد أُلغي).
 @Serializable
-data class AdRewardRequest(val deviceId: String)
+data class AdRewardRequest(
+    val deviceId: String,
+    val sessionId: String? = null
+)
 
 @Serializable
 data class AdRewardResponse(
@@ -170,6 +179,32 @@ data class AdRewardResponse(
 
 @Serializable
 data class CancelResponse(val ok: Boolean = false)
+
+// ═══════════ إعلان الويب البديل — الإعداد والجلسة من الخادم ═══════════
+
+/** استجابة GET /api/ads/config — الإعدادات تُسحب من الخادم وليس من AppPrefs */
+@Serializable
+data class AdConfigResponse(
+    val ok: Boolean = false,
+    val available: Boolean = false,
+    @Serializable(with = TolerantInt::class) val durationSec: Int = 0,
+    val code: String? = null,
+    @Serializable(with = TolerantInt::class) val dailyCap: Int = 0,
+    val error: String? = null
+)
+
+/** طلب بدء جلسة مشاهدة — الخادم يسجّل لحظة البدء بساعته */
+@Serializable
+data class AdSessionRequest(val deviceId: String)
+
+/** استجابة POST /api/ads/session — المكافأة لن تُمنح بدونها */
+@Serializable
+data class AdSessionResponse(
+    val ok: Boolean = false,
+    val sessionId: String? = null,
+    @Serializable(with = TolerantInt::class) val durationSec: Int = 0,
+    val error: String? = null
+)
 
 // ═══════════ التحديث اليدوي داخل التطبيق ═══════════
 
