@@ -1,9 +1,13 @@
 // POST /api/download — بدء تحميل: تحقق المحاولة ← استهلاكها ← إضافة للطابور
+// حماية: حد معدل لكل IP ولكل (IP + deviceId) + Firebase App Check اختياري
 import { NextRequest, NextResponse } from "next/server";
 import { CONFIG } from "@/lib/config";
-import { consumeAttempt, getQuota, rateLimit } from "@/lib/store";
+import { consumeAttempt, getQuota, rateLimit, rateLimitPair } from "@/lib/store";
 import { enqueueJob } from "@/lib/queue";
 import { getClientIp, extractUrl, isValidUrl, safeHeight, safeAbr } from "@/lib/utils";
+import { verifyAppCheck } from "@/lib/appcheck";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
@@ -44,6 +48,24 @@ export async function POST(req: NextRequest) {
   }
   if (!deviceId || deviceId.length > 64 || !/^[\w-]+$/.test(deviceId)) {
     return NextResponse.json({ ok: false, error: "معرّف جهاز غير صالح" }, { status: 400 });
+  }
+
+  // حد معدل إضافي لكل (IP + جهاز) — استنزاف محاولات جهاز معيّن بتزوير
+  // الترويسة يصبح محدوداً بالمعدل نفسه
+  if (!rateLimitPair(ip, deviceId, CONFIG.RATE_LIMIT_DEVICE_DOWNLOAD_PER_MIN)) {
+    return NextResponse.json(
+      { ok: false, error: "طلبات كثيرة — انتظر دقيقة" },
+      { status: 429 }
+    );
+  }
+
+  // Firebase App Check — إجباري عند REQUIRE_APP_CHECK=1
+  const ac = await verifyAppCheck(req);
+  if (!ac.valid) {
+    return NextResponse.json(
+      { ok: false, error: ac.reason ?? "تحقق التطبيق فشل" },
+      { status: 401 }
+    );
   }
 
   // نظام المحاولات: 1 مجانية يومياً ثم إعلان لكل محاولة

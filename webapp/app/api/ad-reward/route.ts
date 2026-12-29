@@ -1,20 +1,45 @@
-// POST /api/ad-reward — منح محاولة بعد إتمام مشاهدة الإعلان
-// حماية: فاصل زمني أدنى بين المكافآت + سقف يومي + تحقق جانب الخادم
-// عند ربط شبكة إعلانات حقيقية (Adsterra/PropellerAds) أضف تحقق الإكمال من
-// الاستدعاء الخلفي (Postback) للشبكة هنا قبل منح المكافأة.
+// ═══════════════════════════════════════════════════════════════
+// POST /api/ad-reward — منح محاولة بعد إتمام مشاهدة إعلان الويب البديل
+//
+// المساران الآمنان للمنح الآن:
+//   1) AdMob الحقيقي → خوادم Google تستدعي GET /api/admob/ssv تلقائياً
+//      بعد التحقق من التوقيع الرقمي — العميل لا يستدعي هذه النقطة في هذا المسار.
+//   2) إعلان الويب البديل (Adsterra/PropellerAds) → هذه النقطة، وتتطلب:
+//        a) جلسة مسبقة من POST /api/ads/session (خادمها هو من أنشأها)
+//        b) زمن مشاهدة مقاس بساعة الخادم ≥ مدة الإعلان
+//        c) الفاصل الزمني (20 ث) + السقف اليومي (20) على الخادم
+//   لا جلسة = لا منح — العدّاد المحايد الفارغ لم يعد يمنح شيئاً أبداً.
+// ═══════════════════════════════════════════════════════════════
 import { NextRequest, NextResponse } from "next/server";
-import { grantAdReward } from "@/lib/store";
+import {
+  consumeAdSession,
+  getQuota,
+  grantAdReward,
+  rateLimit,
+  rateLimitPair,
+} from "@/lib/store";
 import { getClientIp } from "@/lib/utils";
-import { rateLimit } from "@/lib/store";
+import { verifyAppCheck } from "@/lib/appcheck";
 import { CONFIG } from "@/lib/config";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
-  if (!rateLimit(`adreward:${ip}`, 10)) {
+
+  const ac = await verifyAppCheck(req);
+  if (!ac.valid) {
+    return NextResponse.json(
+      { ok: false, error: ac.reason ?? "تحقق التطبيق فشل" },
+      { status: 401 }
+    );
+  }
+
+  if (!rateLimit(`adreward:${ip}`, 20)) {
     return NextResponse.json({ ok: false, error: "طلبات كثيرة" }, { status: 429 });
   }
 
-  let body: { deviceId?: string; adToken?: string };
+  let body: { deviceId?: string; sessionId?: string };
   try {
     body = await req.json();
   } catch {
@@ -22,15 +47,35 @@ export async function POST(req: NextRequest) {
   }
 
   const deviceId = body.deviceId ?? "";
+  const sessionId = body.sessionId ?? "";
   if (!deviceId || deviceId.length > 64 || !/^[\w-]+$/.test(deviceId)) {
     return NextResponse.json({ ok: false, error: "معرّف جهاز غير صالح" }, { status: 400 });
   }
+  if (!sessionId || sessionId.length > 64 || !/^[\w-]+$/.test(sessionId)) {
+    return NextResponse.json(
+      { ok: false, error: "جلسة الإعلان مفقودة — أعد المشاهدة من التطبيق" },
+      { status: 400 }
+    );
+  }
 
-  // ─── نقطة الربط المستقبلية للإعلانات الحقيقية ───
-  // عندما تكون CONFIG.ADS.PROVIDER معينة، تحقق من adToken عبر
-  // Postback/S2S callback لشبكة الإعلانات قبل المنح.
-  // حالياً (إعلان تجريبي) يُمنح بعد اكتمال العداد في الواجهة.
+  // حد معدل لكل (IP + جهاز) — يمنع استنزاف المحاولات بتزوير الترويسة
+  if (!rateLimitPair(ip, deviceId, CONFIG.RATE_LIMIT_ADS_PER_MIN)) {
+    return NextResponse.json(
+      { ok: false, error: "طلبات كثيرة — انتظر دقيقة" },
+      { status: 429 }
+    );
+  }
 
+  // 1) التحقق من الجلسة — زمن المشاهدة بساعة الخادم حصراً
+  const session = consumeAdSession(sessionId, deviceId);
+  if (!session.ok) {
+    return NextResponse.json(
+      { ok: false, error: session.reason, quota: getQuota(deviceId) },
+      { status: 403 }
+    );
+  }
+
+  // 2) الفاصل الزمني والسقف اليومي — قرار الخادم وحده
   const result = grantAdReward(deviceId);
   if (!result.ok) {
     return NextResponse.json(
