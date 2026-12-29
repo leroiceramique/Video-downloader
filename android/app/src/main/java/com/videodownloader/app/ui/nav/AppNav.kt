@@ -1,5 +1,6 @@
 package com.videodownloader.app.ui.nav
 
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
@@ -57,7 +58,7 @@ fun AppNav(vm: MainViewModel) {
 }
 
 @Composable
-private fun NavTab(
+private fun RowScope.NavTab(
     label: String,
     route: String,
     icon: ImageVector,
