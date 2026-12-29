@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
@@ -53,8 +51,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,8 +81,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -106,27 +100,15 @@ import com.videodownloader.app.util.formatDuration
 // ═══════════════════════════════════════════════════════════════
 // الشاشة الرئيسية — رابط ← تحليل ← جودات ← تحميل ← متابعة ← حفظ
 // هوية بصرية: تدرّج بنفسجي/وردي، بطاقات ناعمة، شارات فوق الصورة
-// الإعدادات للمالك فقط: 7 نقرات متتالية على العنوان ثم إدخال رمز PIN
+// لا توجد بوابة مالك داخل التطبيق (إشعار الإصلاح #5) — الإعدادات
+// الإدارية على الخادم بمصادقة Bearer عبر /api/admin/ads-config
 // ═══════════════════════════════════════════════════════════════
-
-private const val SECRET_TAPS = 7
-private const val SECRET_TAP_WINDOW_MS = 2500L
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
-
-/** نقرات بدون تموّج مرئي — للإيماءة السرية */
-private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
-    this.then(
-        Modifier.clickable(
-            interactionSource = MutableInteractionSource(),
-            indication = null,
-            onClick = onClick
-        )
-    )
 
 @Composable
 fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
@@ -161,19 +143,17 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
     var adBusy by remember { mutableStateOf(false) }
     var adAttempt by remember { mutableIntStateOf(0) }
 
-    // ═══ بوابة المالك السرية: نقرات متتالية على العنوان ثم رمز PIN ═══
-    var secretTaps by remember { mutableIntStateOf(0) }
-    var lastTapAt by remember { mutableStateOf(0L) }
-    var showPinDialog by remember { mutableStateOf(false) }
-    var pinInput by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
-
     // طلب إذن الإشعارات (Android 13+) لإشعارات نظام التحميل
     val notifPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    // عند needAd: جرب إعلان AdMob الجاهز وإلا افتح العدّاد الاحتياطي
+    // ─── عند needAd: مساران فقط — لا مكافأة بلا إعلان ───
+    // 1) إعلان AdMob جاهز + الفاصل انتهى على الخادم → عرض مباشر؛
+    //    المكافأة تُمنح خادمياً عبر SSV بعد التحقق من توقيع Google،
+    //    والإغلاق المبكر لا يمنح شيئاً ولا يفتح البديل.
+    // 2) لا إعلان AdMob → بديل الويب من الخادم (جلسة بساعة الخادم)
+    //    أو رسالة «لا يوجد إعلان متاح حالياً، حاول بعد قليل».
     LaunchedEffect(job is JobPhase.NeedAd, adAttempt) {
         if (job !is JobPhase.NeedAd) {
             showAdDialog = false
@@ -181,19 +161,32 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
         }
         val adManager = (context.applicationContext as DownloaderApp).adManager
         val activity = context.findActivity()
+
+        // الفاصل الزمني: حقيقة الخادم (UTC) — لا عدّاد محلي
+        val waitSec = vm.secondsUntilNextAd()
+        if (waitSec > 0) {
+            vm.notifyAdInterval(waitSec)
+            showAdDialog = false
+            return@LaunchedEffect
+        }
+
         var earned = false
-        val showed = activity != null && adManager.canShowNow() &&
+        val showed = activity != null && adManager.isReady &&
             adManager.tryShow(
                 activity,
                 onEarned = {
                     earned = true
-                    vm.onAdCompleted(fromAdMob = true)
+                    vm.onAdEarnedFromAdMob()
                 },
                 onDismissed = {
-                    if (!earned) showAdDialog = true
+                    if (!earned) vm.onAdDismissedWithoutReward()
                 }
             )
-        if (!showed) showAdDialog = true
+        if (!showed) {
+            // لا إعلان AdMob — تجهيز البديل الويب من الخادم (أو رسالة عدم التوفر)
+            vm.prepareWebAd(force = true)
+            showAdDialog = true
+        }
     }
 
     LaunchedEffect(snack) {
@@ -215,21 +208,8 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
                 .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // ─── الترويسة (إيماءة المالك السرية: 7 نقرات متتالية) ───
-            BrandHeader(
-                remainingTaps = if (secretTaps in 1..(SECRET_TAPS - 1)) SECRET_TAPS - secretTaps else 0,
-                onTitleTap = {
-                    val now = System.currentTimeMillis()
-                    secretTaps = if (now - lastTapAt > SECRET_TAP_WINDOW_MS) 1 else secretTaps + 1
-                    lastTapAt = now
-                    if (secretTaps >= SECRET_TAPS) {
-                        secretTaps = 0
-                        pinInput = ""
-                        pinError = false
-                        showPinDialog = true
-                    }
-                }
-            )
+            // ─── الترويسة ───
+            BrandHeader()
 
             PlatformStrip()
 
@@ -308,75 +288,24 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
         }
     }
 
-    // ─── نافذة الإعلان الاحتياطية (WebView بكود الشبكة الحقيقي إن لصقه المالك) ───
+    // ─── نافذة الإعلان البديل — الجلسة والكود من الخادم حصراً ───
     if (showAdDialog && job is JobPhase.NeedAd) {
+        val webSession by vm.webAdSession.collectAsState()
+        val webConfig by vm.webAdConfig.collectAsState()
         AdCountdownDialog(
-            adCode = vm.currentAdCode(),
-            durationSec = vm.adDurationSec,
+            noAdAvailable = webSession?.ok != true,
+            adCode = webConfig?.code.orEmpty(),
+            durationSec = webSession?.durationSec ?: 15,
             busy = adBusy,
             onComplete = {
                 adBusy = true
-                vm.onAdCompleted(fromAdMob = false)
+                vm.onWebAdCompleted()
             },
             onDismiss = {
                 showAdDialog = false
                 vm.dismissAd()
-            }
-        )
-    }
-
-    // ─── نافذة رمز المالك (لا تظهر إلا بعد الإيماءة السرية) ───
-    if (showPinDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showPinDialog = false
-                pinError = false
             },
-            title = { Text("رمز المالك") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "أدخل الرمز لفتح الإعدادات",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = pinInput,
-                        onValueChange = {
-                            pinInput = it
-                            pinError = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        isError = pinError,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        placeholder = { Text("••••") },
-                        supportingText = if (pinError) {
-                            { Text("الرمز غير صحيح") }
-                        } else null
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (vm.validateOwnerPin(pinInput)) {
-                            showPinDialog = false
-                            onOpenSettings()
-                        } else {
-                            pinError = true
-                        }
-                    },
-                    enabled = pinInput.isNotBlank()
-                ) { Text("فتح") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showPinDialog = false
-                    pinError = false
-                }) { Text("إلغاء") }
-            }
+            onRetry = { vm.prepareWebAd(force = true) }
         )
     }
 }
@@ -385,7 +314,7 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
 
 /** ترويسة التطبيق: شعار متدرّج + عنوان + وصف */
 @Composable
-private fun BrandHeader(remainingTaps: Int, onTitleTap: () -> Unit) {
+private fun BrandHeader() {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -410,14 +339,9 @@ private fun BrandHeader(remainingTaps: Int, onTitleTap: () -> Unit) {
             modifier = Modifier.weight(1f)
         ) {
             Text(
-                text = if (remainingTaps > 0) {
-                    "محمّل الفيديو والصوت ($remainingTaps)"
-                } else {
-                    "محمّل الفيديو والصوت"
-                },
+                text = "محمّل الفيديو والصوت",
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.clickableNoRipple(onClick = onTitleTap)
+                color = MaterialTheme.colorScheme.onBackground
             )
             Text(
                 text = "من يوتيوب وتيك توك وإنستغرام — فيديو بأي جودة أو صوت MP3",
