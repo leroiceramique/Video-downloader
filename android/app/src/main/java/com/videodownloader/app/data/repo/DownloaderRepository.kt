@@ -122,12 +122,18 @@ class DownloaderRepository(
         }
     }
 
-    // ═══════════ مكافأة الإعلان — مسار إعلان الويب البديل فقط ═══════════
+    // ═══════════ إعدادات الإعلانات — تُسحب من الخادم دائماً ═══════════
 
-    /** إعدادات إعلان الويب من الخادم — null عند عدم التوفر أو فشل الاتصال */
+    /**
+     * إعدادات الإعلانات من الخادم (المزوّد + الكود + معرّف Start.io) —
+     * null عند عدم التوفر أو فشل الاتصال. تُسحب عند الإقلاع مباشرة
+     * فتحمل retry مع backoff ضد الإقلاع البارد لـ Render.
+     */
     suspend fun adConfig(): AdConfigResponse? {
         return try {
-            val resp = api().adConfig()
+            val resp = withColdStartRetry(attempts = 3, initialDelayMs = 1500) {
+                api().adConfig()
+            }
             if (resp.isSuccessful) resp.body() else null
         } catch (e: CancellationException) {
             throw e
@@ -137,7 +143,7 @@ class DownloaderRepository(
     }
 
     /**
-     * بدء جلسة مشاهدة إعلان الويب — الخادم يسجّل لحظة البدء بساعته،
+     * بدء جلسة مشاهدة إعلان — الخادم يسجّل لحظة البدء بساعته،
      * والمكافأة لن تُمنح لاحقاً إلا بجلسة صالحة وزمن مكتمل على الخادم.
      * يعيد الاستجابة كما هي — الفحص (ok/error) مسؤولية المستدعي.
      */

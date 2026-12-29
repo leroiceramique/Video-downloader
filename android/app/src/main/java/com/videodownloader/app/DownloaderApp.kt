@@ -3,7 +3,6 @@ package com.videodownloader.app
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import com.google.android.gms.ads.MobileAds
 import com.videodownloader.app.ads.AdManager
 import com.videodownloader.app.data.prefs.AppPrefs
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +19,11 @@ import java.net.URL
 // + إبقاء الخادم مستيقظاً ما دام التطبيق في المقدمة:
 // خادم Render المجاني يتعطل بعد 15 دقيقة خمول فأول تحميل يصبح
 // بطيئاً جداً (~50 ثانية إقلاع بارد) — ping كل 4 دقائق يمنع ذلك
+//
+// الإعلانات: لا تُهيّأ أي مكتبة إعلانات هنا — MainViewModel يسحب
+// إعداد المزوّد من الخادم (GET /api/ads/config → provider +
+// startioAppId) ويستدعي adManager.applyServerConfig فيفعّل
+// Start.io أو AdMob أو الويب أو يوقف الجميع حسب قرار الخادم.
 // ═══════════════════════════════════════════════════════════════
 
 class DownloaderApp : Application() {
@@ -38,8 +42,6 @@ class DownloaderApp : Application() {
         // معرّف الجهاز يُمرّر إلى AdManager ليصبح user_id في AdMob SSV —
         // بهذا تُنسب المكافأة الخادمية للجهاز الذي شاهد الإعلان فعلاً
         adManager = AdManager(this) { prefs.deviceId }
-        MobileAds.initialize(this) { }
-        adManager.preload()
         registerActivityLifecycleCallbacks(KeepAliveLifecycle())
     }
 
