@@ -5,6 +5,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.videodownloader.app.DownloaderApp
+import com.videodownloader.app.data.AdConfigResponse
+import com.videodownloader.app.data.AdSessionResponse
 import com.videodownloader.app.data.ApiException
 import com.videodownloader.app.data.DownloadRequest
 import com.videodownloader.app.data.JobState
@@ -30,6 +32,10 @@ import kotlinx.coroutines.launch
 //     ├─ 200: متابعة المهمة ← حفظ في مجلد التنزيلات ← سجل
 //     ├─ 402 needAd: إعلان ← مكافأة ← إعادة المحاولة تلقائياً
 //     └─ خطأ: رسالة عربية + تحديث الحصة
+//
+// المكافآت آمنة خادمياً:
+//   • AdMob SSV: Google تمنح المكافأة خادمياً — العميل ينتظر ويقرأ /api/quota
+//   • إعلان الويب البديل: جلسة بساعة الخادم + زمن مقاس خادمياً
 // ═══════════════════════════════════════════════════════
 
 // ═══════════ حالة التحليل ═══════════
@@ -85,6 +91,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedFormat = MutableStateFlow<VideoFormat?>(null)
     val selectedFormat: StateFlow<VideoFormat?> = _selectedFormat
 
+    /** إعدادات إعلان الويب من الخادم — الكود والمدة لا يأتيان من الجهاز أبداً */
+    private val _webAdConfig = MutableStateFlow<AdConfigResponse?>(null)
+    val webAdConfig: StateFlow<AdConfigResponse?> = _webAdConfig
+
+    /** جلسة مشاهدة جارية — لا مكافأة بدونها */
+    private val _webAdSession = MutableStateFlow<AdSessionResponse?>(null)
+    val webAdSession: StateFlow<AdSessionResponse?> = _webAdSession
+
     private val historyDao by lazy { HistoryDb.get(getApplication()).dao() }
     val history: Flow<List<HistoryItem>> = historyDao.observeAll()
 
@@ -106,6 +120,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ═══════════ الحصة ═══════════
+    // retry مع backoff داخل المستودع — مقاومة الإقلاع البارد لـ Render
 
     fun refreshQuota() {
         viewModelScope.launch {
@@ -322,6 +337,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissAd() {
         pendingRequest = null
+        _webAdSession.value = null
         _job.value = JobPhase.None
     }
 
@@ -343,13 +359,93 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _analyze.value = AnalyzeState.Idle
     }
 
-    /** يُستدعى بعد إتمام مشاهدة الإعلان (AdMob أو العدّاد الاحتياطي) */
-    fun onAdCompleted(fromAdMob: Boolean = false) {
-        if (!fromAdMob) {
-            appCtx.adManager.markFallbackShown()
+    /**
+     * مكافأة AdMob الحقيقية (SSV): التحقق يحدث خادمياً — تستدعي خوادم
+     * Google نقطة /api/admob/ssv بعد التحقق من التوقيع الرقمي وتمنح
+     * المحاولة للجهاز. العميل هنا لا يستدعي ad-reward إطلاقاً، بل ينتظر
+     * ويحدّث الكوتا من GET /api/quota حتى تظهر المحاولة الجديدة
+     * (استدعاء SSV يصل عادةً خلال ثوانٍ).
+     */
+    fun onAdEarnedFromAdMob() {
+        viewModelScope.launch {
+            var granted = false
+            // حتى 10 قراءات × 1.2 ثانية ≈ 12 ثانية انتظار للتحقق الخادمي
+            repeat(10) {
+                delay(1200)
+                try {
+                    val q = repository().quota()
+                    _quota.value = q
+                    if (q.canDownload) {
+                        granted = true
+                        return@repeat
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // استمرار الانتظار — الاستدعاء القادم قد ينجح
+                }
+            }
+            if (granted) {
+                _snack.value = "تمت إضافة محاولة جديدة — جاري بدء التحميل"
+                val request = pendingRequest
+                pendingRequest = null
+                _job.value = JobPhase.None
+                if (request != null) launchDownload(request)
+            } else {
+                // قد يكون الاستدعاء متأخراً على شبكة بطيئة — المستخدم يراجع لاحقاً
+                pendingRequest = null
+                _snack.value =
+                    "يتم التحقق من مكافأتك على الخادم — أعد بدء التحميل بعد لحظات"
+                refreshQuota()
+            }
+        }
+    }
+
+    /** إغلاق إعلان AdMob قبل الإتمام — لا بديل ولا مكافأة (مكافأة بلا إعلان ممنوعة) */
+    fun onAdDismissedWithoutReward() {
+        _snack.value = "أكمل مشاهدة الإعلان كاملةً للحصول على المحاولة الإضافية"
+    }
+
+    /** الفاصل الزمني لم ينته بعد — الخادم هو من يقيسه (UTC) */
+    fun notifyAdInterval(waitSec: Int) {
+        _snack.value = "انتظر $waitSec ثانية قبل الإعلان التالي"
+    }
+
+    /**
+     * تجهيز إعلان الويب البديل: الإعدادات من الخادم ثم جلسة بساعة الخادم.
+     * الفشل في أي خطوة = رسالة «لا يوجد إعلان متاح» — لا عدّاد محايد يمنح شيئاً.
+     */
+    fun prepareWebAd(force: Boolean = false) {
+        if (!force && _webAdSession.value?.ok == true) return
+        viewModelScope.launch {
+            // 1) الإعدادات من الخادم (كود + مدة) — لا AppPrefs
+            val cfg = _webAdConfig.takeIf { it.value?.ok == true }?.value
+                ?: repository().adConfig()
+            _webAdConfig.value = cfg
+            if (cfg == null || !cfg.ok || !cfg.available) {
+                _webAdSession.value = AdSessionResponse(
+                    ok = false,
+                    error = "لا يوجد إعلان متاح حالياً، حاول بعد قليل"
+                )
+                return@launch
+            }
+            // 2) الجلسة — الخادم يقرّر التوفر ويسجّل لحظة البدء بساعته
+            _webAdSession.value = repository().startAdSession()
+        }
+    }
+
+    /** إتمام إعلان الويب — يستدعي ad-reward بالجلسة الخادمية فقط */
+    fun onWebAdCompleted() {
+        val sessionId = _webAdSession.value?.sessionId
+        if (sessionId.isNullOrBlank()) {
+            _webAdSession.value = null
+            _job.value = JobPhase.None
+            _snack.value = "لا يوجد إعلان متاح حالياً، حاول بعد قليل"
+            return
         }
         viewModelScope.launch {
-            val resp = repository().claimAdReward()
+            val resp = repository().claimAdReward(sessionId)
+            _webAdSession.value = null
             if (resp.ok) {
                 resp.quota?.let { _quota.value = it }
                 _snack.value = "تمت إضافة محاولة جديدة — جاري بدء التحميل"
@@ -394,18 +490,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _cleanedUrl.value = null
     }
 
-    // ═══════════ الإعدادات (للمالك فقط) ═══════════
+    // ═══════════ الإعدادات ═══════════
+    // إشعار الإصلاح #5: لا يوجد رمز مالك ولا إعدادات إدارية داخل التطبيق —
+    // كود الإعلان ومدته يأتيان من الخادم (لوحة /api/admin/ads-config)
 
     fun setThemeMode(mode: Int) = prefs.setThemeMode(mode)
-
-    /** التحقق من رمز المالك — يفتح بوابة الإعدادات المخفية */
-    fun validateOwnerPin(pin: String): Boolean = pin.trim() == prefs.ownerPin
-
-    /** تغيير رمز المالك من داخل الإعدادات */
-    fun setOwnerPin(pin: String) {
-        val clean = pin.trim()
-        if (clean.length >= 4) prefs.ownerPin = clean
-    }
 
     /** تحديث عنوان الخادم — يعيد true عند صلاحية الرابط */
     fun updateBaseUrl(url: String): Boolean {
@@ -418,22 +507,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentBaseUrl(): String = prefs.baseUrl
 
-    fun adsWatchedToday(): Int = appCtx.adManager.adsWatchedToday()
+    /** حالة الإعلانات اليوم — من الخادم بدل العدّاد المحلي */
+    fun adsWatchedToday(): Int = _quota.value?.adsWatchedToday ?: 0
+
+    /** الثواني المتبقية قبل السماح بإعلان جديد — من الخادم */
+    fun secondsUntilNextAd(): Int = _quota.value?.secondsUntilNextAd ?: 0
 
     /** تحويل مسارات المصغرات النسبية (وضع المعاينة) إلى مطلقة */
     fun absoluteUrl(url: String?): String? {
         if (url == null) return null
         if (url.startsWith("http")) return url
         return prefs.baseUrl.trimEnd('/') + url
-    }
-
-    val adDurationSec: Int get() = com.videodownloader.app.ads.AdManager.AD_DURATION_SEC
-
-    // ═══ كود الإعلان الحقيقي — يضبطه المالك من الإعدادات المخفية ═══
-
-    fun currentAdCode(): String = prefs.adCodeHtml
-
-    fun setAdCode(code: String) {
-        prefs.adCodeHtml = code
     }
 }

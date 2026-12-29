@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,10 +41,11 @@ import com.videodownloader.app.ui.MainViewModel
 import kotlinx.coroutines.delay
 
 // ═══════════════════════════════════════════════════════
-// شاشة الإعدادات — المظهر + رمز المالك + عنوان الخادم + كود الإعلان + حالة الحساب + حول
-// مبدأ الواجهة: كل قسم يعرض «القيمة المحفوظة حالياً» تحت الحقل،
-// ويبدّل زر الحفظ فوراً إلى «تم الحفظ» بلون أخضر لمدة قصيرة،
-// حتى يرى المستخدم بوضوح أن كل تعديل يُخزَّن فعلاً على الجهاز.
+// شاشة الإعدادات — المظهر + عنوان الخادم + حالة الحساب + حول
+// إشعار الإصلاح #5: لا يوجد رمز مالك ولا محرر كود إعلان داخل التطبيق
+// — الإعدادات الإدارية تُضبط من لوحة المالك الخادمية
+//   POST /api/admin/ads-config (Authorization: Bearer ADMIN_TOKEN)
+// والحالة المعروضة هنا تُقرأ من الخادم مباشرة
 // ═══════════════════════════════════════════════════════
 
 private const val SAVE_FEEDBACK_MS = 2500L
@@ -69,14 +69,14 @@ fun SettingsScreen(vm: MainViewModel) {
             style = MaterialTheme.typography.headlineMedium
         )
         Text(
-            text = "كل ما تحفظه هنا يُخزَّن على الجهاز فوراً ويبقى بعد إغلاق التطبيق. " +
+            text = "كل ما تحفظه هنا يُخزّن على الجهاز فوراً ويبقى بعد إغلاق التطبيق. " +
                 "القيمة المخزّنة فعلاً تظهر تحت كل حقل.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         // ─── المظهر — تُحفظ فوراً دون زر ───
-        SectionCard(title = "المظهر", hint = "الاختيار يُطبَّق ويُحفظ فوراً — دون زر حفظ") {
+        SectionCard(title = "المظهر", hint = "الاختيار يُطبّق ويُحفظ فوراً — دون زر حفظ") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = themeMode == AppPrefs.THEME_SYSTEM,
@@ -94,7 +94,7 @@ fun SettingsScreen(vm: MainViewModel) {
                     label = { Text("داكن") }
                 )
             }
-            SavedLine(text = "الوضع المطبَّق الآن: ${themeLabel(themeMode)}")
+            SavedLine(text = "الوضع المطبّق الآن: ${themeLabel(themeMode)}")
         }
 
         // ─── عنوان الخادم ───
@@ -153,79 +153,7 @@ fun SettingsScreen(vm: MainViewModel) {
             SavedLine(text = "المحفوظ حالياً: ${vm.currentBaseUrl()}")
         }
 
-        // ─── رمز المالك ───
-        var newPin by remember { mutableStateOf("") }
-        var pinSaved by remember { mutableStateOf(false) }
-        AutoReset(saved = pinSaved) { pinSaved = false }
-        SectionCard(
-            title = "رمز المالك",
-            hint = "الرمز المطلوب لفتح هذه الشاشة (الافتراضي 1234) — 4 خانات على الأقل"
-        ) {
-            OutlinedTextField(
-                value = newPin,
-                onValueChange = {
-                    newPin = it
-                    pinSaved = false
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("رمز جديد (4 خانات على الأقل)") }
-            )
-            SaveButton(
-                text = "حفظ الرمز الجديد",
-                saved = pinSaved,
-                enabled = newPin.trim().length >= 4,
-                onClick = {
-                    vm.setOwnerPin(newPin)
-                    newPin = ""
-                    pinSaved = true
-                    Toast.makeText(context, "تم تغيير رمز المالك", Toast.LENGTH_SHORT).show()
-                }
-            )
-            SavedLine(text = "الرمز الحالي محفوظ على الجهاز — سيُطلَب عند الفتح القادم")
-        }
-
-        // ─── كود الإعلان الحقيقي (Adsterra / PropellerAds) ───
-        var adCode by remember { mutableStateOf(vm.currentAdCode()) }
-        var adSaved by remember { mutableStateOf(false) }
-        AutoReset(saved = adSaved) { adSaved = false }
-        SectionCard(
-            title = "كود الإعلان (Adsterra / PropellerAds)",
-            hint = "الصق وسم <script> أو <iframe> كاملاً أو رابط Smart Direct. " +
-                "اتركه فارغاً ليعمل العدّاد المحايد."
-        ) {
-            OutlinedTextField(
-                value = adCode,
-                onValueChange = {
-                    adCode = it
-                    adSaved = false
-                },
-                modifier = Modifier.fillMaxWidth().height(140.dp),
-                placeholder = { Text("<script src='//…'>…</script> أو https://…") }
-            )
-            SaveButton(
-                text = "حفظ كود الإعلان",
-                saved = adSaved,
-                onClick = {
-                    vm.setAdCode(adCode)
-                    adSaved = true
-                    Toast.makeText(
-                        context,
-                        if (adCode.isBlank()) "أُلغيت المساحة الإعلانية — سيعمل العدّاد المحايد"
-                        else "حُفظ كود الإعلان — سيظهر في نافذة مشاهدة الإعلان",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            )
-            SavedLine(
-                text = if (vm.currentAdCode().isBlank())
-                    "المحفوظ حالياً: بدون كود — عدّاد محايد"
-                else
-                    "المحفوظ حالياً: كود بحجم ${vm.currentAdCode().length} حرف"
-            )
-        }
-
-        // ─── حالة الحساب ───
+        // ─── حالة الحساب (من الخادم) ───
         SectionCard(title = "حالة الحساب") {
             Text(
                 text = "المحاولات المتاحة: ${quota?.totalAttempts ?: "غير معروفة بعد"}",
@@ -241,7 +169,8 @@ fun SettingsScreen(vm: MainViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "الإعلانات اليوم: ${vm.adsWatchedToday()} / ${AdManager.DAILY_CAP}",
+                text = "الإعلانات اليوم (من الخادم): ${quota?.adsWatchedToday ?: 0} / ${AdManager.DAILY_CAP}" +
+                    (quota?.secondsUntilNextAd?.takeIf { it > 0 }?.let { " — انتظر $it ثانية" } ?: ""),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -265,8 +194,8 @@ fun SettingsScreen(vm: MainViewModel) {
             )
             Text(
                 text = "تحميل فيديو وصوت (MP4/MP3) من جميع المنصات عبر الخادم — " +
-                    "محاولة مجانية واحدة كل 24 ساعة لكل جهاز، وإعلان 15 ثانية لكل محاولة إضافية. " +
-                    "الحد الأقصى لحجم الملف 500 ميجابايت.",
+                    "محاولة مجانية واحدة كل 24 ساعة لكل جهاز، وإعلان قصير لكل محاولة إضافية " +
+                    "بتحقق خادمي (AdMob SSV). الحد الأقصى لحجم الملف 500 ميجابايت.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -314,7 +243,7 @@ private fun SaveButton(
     }
 }
 
-/** سطر يعرض القيمة المخزّنة فعلاً على الجهاز — يُحدَّث فور كل حفظ */
+/** سطر يعرض القيمة المخزّنة فعلاً على الجهاز — يُحدّث فور كل حفظ */
 @Composable
 private fun SavedLine(text: String) {
     Text(
