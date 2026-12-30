@@ -6,7 +6,8 @@
 // - منظّف دوري يحذف الملفات القديمة والوظائف المنتهية
 // ═══════════════════════════════════════════════════════════════
 import { CONFIG } from "./config";
-import { downloadMedia } from "./ytdlp";
+import { downloadMedia, DownloadProgress } from "./ytdlp";
+import { downloadTikTokNowm, isTikTokUrl } from "./tikwm";
 import { generateDemoFile } from "./demo";
 import { refundAttempt } from "./store";
 import fs from "fs";
@@ -33,6 +34,8 @@ export interface Job {
   height: number | null;
   abr: number | null;
   demo: boolean;
+  // طلب صريح بالتحميل بدون علامة مائية (تيك توك عبر tikwm)
+  nowm: boolean;
   deviceId: string;
   filePath: string | null;
   fileName: string | null;
@@ -83,6 +86,7 @@ export function enqueueJob(params: {
   title: string;
   formatLabel: string;
   demo: boolean;
+  nowm?: boolean;
   deviceId: string;
 }): { ok: boolean; job?: Job; reason?: string } {
   if (queue.length + active >= CONFIG.MAX_QUEUE_SIZE) {
@@ -102,6 +106,7 @@ export function enqueueJob(params: {
     height: params.height,
     abr: params.abr,
     demo: params.demo,
+    nowm: params.nowm === true,
     deviceId: params.deviceId,
     filePath: null,
     fileName: null,
@@ -187,7 +192,7 @@ async function processJob(job: Job) {
   fs.mkdirSync(dir, { recursive: true });
   job.status = "downloading";
 
-  let outPath: string;
+  let outPath: string | null = null;
   if (job.demo) {
     // محاكاة تقدم واقعي مع توليد ملف تجريبي
     for (let p = 8; p <= 90; p += 12) {
@@ -205,18 +210,63 @@ async function processJob(job: Job) {
           ? `bestvideo[height<=${job.height}][ext=mp4]+bestaudio/best[height<=${job.height}]/best`
           : "bestvideo[ext=mp4]+bestaudio/best"
         : "bestaudio/best";
-    outPath = await downloadMedia(
-      job.url,
-      selector,
-      job.kind,
-      job.abr,
-      dir,
-      (p) => {
-        job.progress = p.percent;
-        job.speedText = p.speedText;
-        job.etaText = p.etaText;
+
+    const onYtdlpProgress = (p: DownloadProgress) => {
+      job.progress = p.percent;
+      job.speedText = p.speedText;
+      job.etaText = p.etaText;
+    };
+
+    let done = false;
+
+    // ─── تيك توك بلا علامة مائية: مسار tikwm أولاً ───
+    // سريع من مراكز البيانات (yt-dlp على تيك توك كثيراً ما يعلق أو يُحجب)
+    // وفشله الوحيد يعيد التدفق إلى yt-dlp تلقائياً — لا فشل نهائي مضاف
+    if (job.kind === "video" && (job.nowm || isTikTokUrl(job.url))) {
+      try {
+        const r = await downloadTikTokNowm(job.url, dir, (pct) => {
+          job.progress = pct;
+          job.speedText = "";
+          job.etaText = "";
+        });
+        outPath = r.filePath;
+        done = true;
+      } catch {
+        // tikwm فشل (منشور صور/حجب مؤقت) → yt-dlp أدناه
       }
-    );
+    }
+
+    // ─── المسار العام yt-dlp ───
+    if (!done) {
+      try {
+        outPath = await downloadMedia(
+          job.url,
+          selector,
+          job.kind,
+          job.abr,
+          dir,
+          onYtdlpProgress
+        );
+      } catch (e) {
+        // شبكة أمان ثانية: فشل محدد الارتفاع المحدد → أفضل جودة متاحة
+        if (job.kind === "video" && selector !== "bestvideo[ext=mp4]+bestaudio/best") {
+          outPath = await downloadMedia(
+            job.url,
+            "bestvideo[ext=mp4]+bestaudio/best",
+            job.kind,
+            job.abr,
+            dir,
+            onYtdlpProgress
+          );
+        } else {
+          throw e;
+        }
+      }
+    }
+  }
+
+  if (!outPath) {
+    throw new Error("لم يُنتَج أي ملف من التحميل — أعد المحاولة");
   }
 
   // MP3 يحتاج مرحلة تحويل بعد التنزيل (يديرها yt-dlp داخلياً في downloadMedia)
@@ -241,7 +291,7 @@ async function processJob(job: Job) {
 if (!g.__vdSweeper) {
   g.__vdSweeper = setInterval(() => {
     const now = Date.now();
-    // حذف الملفات الجاهزة غير المسلَّمة بعد 30 دقيقة
+    // حذف الملفات الجاهزة غير المسلّمة بعد 30 دقيقة
     try {
       fs.readdirSync(`${WORK_ROOT}/ready`).forEach((f) => {
         const p = `${WORK_ROOT}/ready/${f}`;
