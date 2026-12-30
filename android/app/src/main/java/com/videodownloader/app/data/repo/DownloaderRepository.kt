@@ -35,11 +35,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
 
-// ═══════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════
 // المستودع: كل اتصالات الخادم + حفظ الملف على الجهاز
 // يطبّق نفس دورة تطبيق الويب:
 // تحليل ← بدء تحميل (402 needAd؟) ← إعلان ← مكافأة ← إعادة المحاولة
-// ═══════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════
 
 class DownloaderRepository(
     private val context: Context,
@@ -196,11 +196,42 @@ class DownloaderRepository(
 
     suspend fun pollJob(jobId: String, onState: (JobState) -> Unit): JobState {
         val deadline = System.currentTimeMillis() + 15 * 60_000L
+        var polls = 0
+        var ioErrors = 0
+        var lastSnapshot = ""
+        var lastChangeAt = System.currentTimeMillis()
         while (System.currentTimeMillis() < deadline) {
             if (!coroutineContext.isActive) throw ApiException("أُلغيت العملية")
-            val body = ApiClient.unwrap(api().jobStatus(jobId))
+            // انقطاع شبكة عابر أثناء الاستطلاع لا يجب أن يُجهِل المهمة —
+            // نكرّر حتى حد معقول، والمهلة الكلية تظل الحارس النهائي
+            val body = try {
+                ApiClient.unwrap(api().jobStatus(jobId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                ioErrors += 1
+                if (ioErrors >= 12) throw ApiException("الشبكة غير مستقرة — تحقق من الاتصال وأعد المحاولة")
+                delay(1500)
+                continue
+            }
+            ioErrors = 0
             val job = body.job ?: throw ApiException(body.error ?: "المهمة غير موجودة")
             onState(job)
+            // ═══ مراقب التوقف ═══
+            // أي تغير (حالة/تقدم/موقع) يجدد المؤقت؛ ثبات تام لدقيقتين =
+            // الخادم عالق فعلاً — نُلغي المهمة (استرجاع المحاولة إن كانت
+            // في الطابور) ونطّلع المستخدم من الانتظار اللانهائي
+            val snap = "${job.status}|${job.progress}|${job.position}"
+            if (snap != lastSnapshot) {
+                lastSnapshot = snap
+                lastChangeAt = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - lastChangeAt > 120_000L) {
+                runCatching { cancelJob(jobId) }
+                throw ApiException(
+                    "توقف التحميل على الخادم لأكثر من دقيقتين — أعد المحاولة " +
+                        "(فشل المهمة يسترجع محاولتك تلقائياً)"
+                )
+            }
             when (job.status) {
                 "ready", "delivered" -> return job
                 // الخادم يستخدم «failed» عند فشل المهمة (و«error» احتياطاً) —
@@ -210,7 +241,9 @@ class DownloaderRepository(
                 )
                 "canceled" -> throw ApiException("أُلغيت المهمة")
             }
-            delay(1500)
+            polls += 1
+            // استطلاع سريع في البداية (استجابة فورية) ثم أهدأ لتوفير البطارية
+            delay(if (polls <= 10) 1000L else 1600L)
         }
         throw ApiException("انتهت مهلة الانتظار — أعد المحاولة")
     }
