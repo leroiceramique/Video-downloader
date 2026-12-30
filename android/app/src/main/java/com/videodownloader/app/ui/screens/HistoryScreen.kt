@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.videodownloader.app.data.local.HistoryItem
+import com.videodownloader.app.data.prefs.AppPrefs
 import com.videodownloader.app.ui.MainViewModel
 import com.videodownloader.app.ui.theme.SuccessGreen
 import com.videodownloader.app.ui.theme.WarnAmber
@@ -59,6 +61,7 @@ fun HistoryScreen(vm: MainViewModel) {
     val items by vm.history.collectAsState(initial = emptyList())
     val context = LocalContext.current
     var confirmClear by remember { mutableStateOf(false) }
+    val themeMode by vm.themeMode.collectAsState()
 
     Column(
         modifier = Modifier
@@ -79,6 +82,26 @@ fun HistoryScreen(vm: MainViewModel) {
                     Text("مسح الكل")
                 }
             }
+        }
+
+        // ─── مظهر التطبيق — التفضيل الوحيد المتبقي داخل التطبيق ───
+        // (لا توجد أي إعدادات تحكم — قرار التوزيع: الإعدادات عبر الويب)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = themeMode == AppPrefs.THEME_SYSTEM,
+                onClick = { vm.setThemeMode(AppPrefs.THEME_SYSTEM) },
+                label = { Text("النظام") }
+            )
+            FilterChip(
+                selected = themeMode == AppPrefs.THEME_LIGHT,
+                onClick = { vm.setThemeMode(AppPrefs.THEME_LIGHT) },
+                label = { Text("فاتح") }
+            )
+            FilterChip(
+                selected = themeMode == AppPrefs.THEME_DARK,
+                onClick = { vm.setThemeMode(AppPrefs.THEME_DARK) },
+                label = { Text("داكن") }
+            )
         }
 
         if (items.isEmpty()) {

@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -24,10 +23,14 @@ import androidx.navigation.compose.rememberNavController
 import com.videodownloader.app.ui.MainViewModel
 import com.videodownloader.app.ui.screens.HistoryScreen
 import com.videodownloader.app.ui.screens.HomeScreen
-import com.videodownloader.app.ui.screens.SettingsScreen
 
 // ═══════════════════════════════════════════════════════════════
-// التنقل الرئيسي: الرئيسية · السجل · الإعدادات
+// التنقل الرئيسي: الرئيسية · السجل
+// لا توجد شاشة إعدادات داخل التطبيق إطلاقاً — قرار التوزيع:
+// الإعدادات الإدارية والفنية عبر لوحة الويب الخادمية حصراً،
+// والتطبيق للمستخدمين النهائيين بلا أي أدوات تحكم (حتى لا تظهر
+// إعدادات التحكم لمن يستلم نسخة التطبيق).
+// مظهر التطبيق (فاتح/داكن) متاح كتبديل صغير داخل شاشة السجل.
 // ═══════════════════════════════════════════════════════════════
 
 @Composable
@@ -41,7 +44,6 @@ fun AppNav(vm: MainViewModel) {
             NavigationBar {
                 NavTab("الرئيسية", "home", Icons.Filled.Home, navController, currentRoute)
                 NavTab("السجل", "history", Icons.Filled.History, navController, currentRoute)
-                NavTab("الإعدادات", "settings", Icons.Filled.Settings, navController, currentRoute)
             }
         }
     ) { padding ->
@@ -52,7 +54,6 @@ fun AppNav(vm: MainViewModel) {
         ) {
             composable("home") { HomeScreen(vm) }
             composable("history") { HistoryScreen(vm) }
-            composable("settings") { SettingsScreen(vm) }
         }
     }
 }
