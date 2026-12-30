@@ -26,6 +26,7 @@ import logging
 import asyncio
 import urllib.request
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 
@@ -96,8 +97,19 @@ for entry in DOWNLOAD_DIR.iterdir():
 # ═══════════════════════════════════════════════════════════════
 # السجلات
 # ═══════════════════════════════════════════════════════════════
+# hostname في Render = معرّف فريد لكل حاوية — إن ظهر hostname مختلفان يلتقمان
+# في السجلات فمصدر التعارض حاوية ثانية، لا هذه العملية.
+HOSTNAME = os.uname().nodename
+PID = os.getpid()
+_conflict_count = 0
+
+
+def _utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 logging.basicConfig(
-    format="%(asctime)s [%(levelname)s] %(message)s",
+    format="%(asctime)s [%(levelname)s] [pid=%(process)d] %(message)s",
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
@@ -690,9 +702,7 @@ async def download_media(url: str, kind: str = "video", height: str = "best"):
     return await download_ytdlp(url, kind, height)
 
 
-# ═══════════════════════════════════════════════════════════════
-# معالجات البوت
-# ═══════════════════════════════════════════════════════════════
+# ═══════════════ معالجات البوت ═══════════════
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     name = _esc(user.first_name)
@@ -1066,7 +1076,19 @@ async def on_noop(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def error_handler(update, context):
     error = context.error
     if isinstance(error, Conflict):
-        logger.warning("409 Conflict — normal during redeploy. Ignoring.")
+        # السلوك كما كان: نتجاهل ونكمل. لكن نثبت المصدّر في السجل:
+        # pid وhostname ووقت الحدوث ورقم التكرار،
+        # فتظهر المقارنة مع سجلات POLLING START/STOPPED للحاويات الأخرى.
+        global _conflict_count
+        _conflict_count += 1
+        logger.warning(
+            "409 Conflict (occurrence %d) @ pid=%s host=%s time=%s — "
+            "مستهلك آخر لنفس التوكن يطلب getUpdates الآن. "
+            "إن حدث فقط حول وقت إعادة النشر فهو تداخل مؤقت بين الحاوية القديمة والجديدة (يزول وحده). "
+            "إن استمر بعد اكتمال النشر: راجع سطر WEBHOOK INFO عند الإقلاع — "
+            "السبب إما webhook نشط على التوكن أو عملية bot.py في حاوية/خدمة ثانية.",
+            _conflict_count, PID, HOSTNAME, _utcnow(),
+        )
         return
     if isinstance(error, BadRequest) and "message is not modified" in str(error).lower():
         return
@@ -1076,8 +1098,50 @@ async def error_handler(update, context):
 # ═══════════════════════════════════════════════════════════════
 # الإقلاع
 # ═══════════════════════════════════════════════════════════════
+async def _post_init(application) -> None:
+    """تشخيص الإقلاع الحاسم (قبل بدء أي getUpdates):
+    1) من أنا؟ (username + id) وفي أي حاوية/PID؟
+    2) هل يوجد webhook نشط على التوكن؟ — يُسجل حالته قبل أي تغيير
+       لأنه السبب الأول لخطأ 409 مع getUpdates.
+    3) يُحذف webhook إن وُجد (idempotent — بلا أثر إن لم يوجد)،
+       و drop_pending_updates=True نفس دلالة run_polling الحالية.
+    """
+    me = await application.bot.get_me()
+    wh = await application.bot.get_webhook_info()
+    logger.info(
+        "BOT IDENTITY: @%s (id=%s) | pid=%s | host=%s | time=%s",
+        me.username, me.id, PID, HOSTNAME, _utcnow(),
+    )
+    if wh.url:
+        logger.warning(
+            "WEBHOOK ACTIVE: url=%s pending_updates=%s — هذا webhook هو مصدر 409 مع getUpdates. "
+            "حذفه الآن تلقائياً — إن عاد لاحقاً فهو يُضبط من كود/خدمة خارجية يجب إيقافها.",
+            wh.url, wh.pending_update_count,
+        )
+    else:
+        logger.info(
+            "WEBHOOK INFO: لا يوجد webhook على التوكن — أي 409 لاحق مصدره عملية getUpdates أخرى، لا webhook."
+        )
+    await application.bot.delete_webhook(drop_pending_updates=True)
+    logger.info(
+        "POLLING START pid=%s host=%s time=%s — دورة getUpdates واحدة فقط في هذه العملية (run_polling مُستدعى مرة واحدة تحت __main__).",
+        PID, HOSTNAME, _utcnow(),
+    )
+
+
+async def _post_stop(application) -> None:
+    """لحظة توقف التلقيّم فعلياً — مقارنة هذا الطابع مع POLLING START
+    للحاوية الجديدة يقيس نافذة تداخل الحاويتين بدقة ثانية بثانية."""
+    logger.info("POLLING STOPPED pid=%s host=%s time=%s", PID, HOSTNAME, _utcnow())
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
+
+    logger.info(
+        "BOT BOOT pid=%s host=%s time=%s flask_port=%d",
+        PID, HOSTNAME, _utcnow(), port,
+    )
 
     def _run_flask():
         flask_app.run(host="0.0.0.0", port=port, use_reloader=False)
@@ -1092,6 +1156,8 @@ if __name__ == "__main__":
         .connect_timeout(30)
         .read_timeout(60)
         .write_timeout(120)
+        .post_init(_post_init)
+        .post_stop(_post_stop)
         .build()
     )
     app.add_handler(CommandHandler("start", start_cmd))
@@ -1106,3 +1172,4 @@ if __name__ == "__main__":
     app.add_error_handler(error_handler)
     print("[OK] Starting polling...", flush=True)
     app.run_polling(drop_pending_updates=True)
+    logger.info("BOT EXIT pid=%s host=%s time=%s — البوت توقف بنظام", PID, HOSTNAME, _utcnow())
