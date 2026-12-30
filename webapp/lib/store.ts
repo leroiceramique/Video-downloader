@@ -30,18 +30,21 @@ export interface AdSession {
 export const AD_PROVIDERS = ["startio", "webview", "admob", "disabled"] as const;
 export type AdProviderKind = (typeof AD_PROVIDERS)[number];
 
+/** إعداد الإعلان المخزّن في ذاكرة الخادم — يُحفظ دورياً في الملف المؤقت */
+interface StoredAdConfig {
+  provider?: string;
+  code: string;
+  durationSec: number;
+  startioAppId?: string;
+}
+
 const g = globalThis as unknown as {
   __vdDevices?: Map<string, DeviceState>;
   __vdRate?: Map<string, number[]>;
   __vdSsv?: Map<string, number>; // transaction_id → أول ظهور (منع Replay)
   __vdSessions?: Map<string, AdSession>;
   __vdNewDev?: Map<string, string[]>; // "ip|YYYY-MM-DD" → أجهزة سُجلت اليوم
-  __vdAdCfg?: {
-    provider?: string;
-    code: string;
-    durationSec: number;
-    startioAppId?: string;
-  } | null;
+  __vdAdCfg?: StoredAdConfig | null;
   __vdSaveTimer?: NodeJS.Timeout;
 };
 
@@ -336,7 +339,8 @@ export function setAdConfig(
     startioAppId?: string;
   }
 ): AdConfig {
-  const prev = g.__vdAdCfg ?? {};
+  const prev: StoredAdConfig =
+    g.__vdAdCfg ?? { code: "", durationSec: CONFIG.WEB_AD_DURATION_SEC };
   g.__vdAdCfg = {
     code: (patch.code ?? prev.code ?? "").trim(),
     durationSec: clampDuration(patch.durationSec ?? prev.durationSec ?? CONFIG.WEB_AD_DURATION_SEC),
