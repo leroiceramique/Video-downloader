@@ -333,8 +333,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 repository.observeSave(handle.dmId).collect { progress ->
                     when (progress.status) {
                         DownloadManager.STATUS_SUCCESSFUL -> succeeded = progress.localUri ?: "dm://"
-                        DownloadManager.STATUS_FAILED ->
+                        DownloadManager.STATUS_FAILED -> {
+                            // تنظيف إدخال DownloadManager الفاشل/العالق فوراً —
+                            // إدخال العالق (PENDING أبدي) لو بقي ظل يتنافس مع
+                            // المحاولات التالية والحفظ البديل
+                            repository.cancelSave(handle.dmId)
                             lastReason = repository.dmReasonText(progress.reason)
+                        }
                         else -> _job.value = JobPhase.Saving(progress.percent)
                     }
                 }
