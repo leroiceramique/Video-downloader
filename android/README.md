@@ -5,8 +5,9 @@
 
 - **محاولة مجانية واحدة كل 24 ساعة لكل جهاز** — معرّف الجهاز يُولَّد محلياً
   ويُرسل مع كل طلب، والتحقق يتم على الخادم (لا يمكن التلاعب به من التطبيق).
-- **شاهد إعلاناً 15 ثانية ← محاولة إضافية** — إعلان AdMob مكافئ عند توفره،
-  وإلا عدّاد احتياطي داخل التطبيق (نقطة ربط جاهزة لشبكتي Adsterra / PropellerAds).
+- **شاهد إعلاناً قصيراً ← محاولة إضافية** — مزوّد الإعلان يحدده الخادم حصراً
+  (startio / webview / admob / disabled) عبر `GET /api/ads/config`، والتحقق
+  الزمني على ساعة الخادم عبر جلسة `POST /api/ads/session` — لا مكافأة بلا إعلان.
 - **حماية مطابقة للخادم**: فاصل ≥ 20 ثانية بين مكافأتين + سقف 20 إعلاناً يومياً.
 - **جودات**: MP4 (360p / 480p / 720p / 1080p حسب المتاح) و MP3 (320 / 128 kbps)
   مع حجم تقديري لكل جودة قبل التحميل.
@@ -72,18 +73,23 @@ manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-3940256099942544~3347511713"
 # الناتج: app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-لنسخة النشر أضف توقيعاً في `app/build.gradle.kts`:
+## التوقيع والبناء للنشر
 
-```kotlin
-signingConfigs {
-    create("release") {
-        storeFile = file("release-key.jks")
-        storePassword = "****"
-        keyAlias = "video-downloader"
-        keyPassword = "****"
-    }
-}
-buildTypes { release { signingConfig = signingConfigs.getByName("release") } }
+مفاتيح التوقيع لا تُرفع إلى المستودع إطلاقاً (التفاصيل في `keystore/README.md`):
+
+1. ضع مفتاحك في `android/keystore/release.keystore` (المجلد متجاهَل في git).
+2. أضف القيم في `android/local.properties` (أو متغيرات البيئة في CI):
+
+```properties
+vd.storePassword=<كلمة سر المخزن>
+vd.keyPassword=<كلمة سر المفتاح>
+vd.keyAlias=videodownloader
+```
+
+```bash
+./gradlew assembleRelease
+# بمفتاح + قيم   ← app-release.apk موقّع
+# بدون أيٍّ منها  ← app-release-unsigned.apk والبناء ينجح كالمعتاد
 ```
 
 أو استخدم **Generate Signed App Bundle** من قائمة Build في Android Studio.
@@ -95,7 +101,7 @@ android/
 ├── app/src/main/java/com/videodownloader/app/
 │   ├── DownloaderApp.kt            # تهيئة التطبيق + AdMob
 │   ├── MainActivity.kt             # نقطة الدخول
-│   ├── ads/AdManager.kt            # الإعلان المكافئ + حماية الفاصل/السقف
+│   ├── ads/AdManager.kt            # مزوّدو الإعلانات — يحددهم الخادم حصراً
 │   ├── data/
 │   │   ├── Models.kt               # نماذج متوافقة مع عقود API الخادم
 │   │   ├── api/                    # Retrofit + فك رسائل الخطأ العربية
@@ -104,7 +110,7 @@ android/
 │   │   └── repo/DownloaderRepository.kt  # دورة التحميل الكاملة
 │   └── ui/
 │       ├── MainViewModel.kt        # آلة الحالات: تحليل←تحميل←إعلان←مكافأة
-│       ├── components/AdCountdownDialog.kt  # عدّاد 15 ثانية (نقطة الربط)
+│       ├── components/AdCountdownDialog.kt  # نافذة إعلان الويب — الكود والمدة من الخادم
 │       ├── screens/                # الرئيسية · السجل · الإعدادات
 │       └── theme/Theme.kt          # فاتح/داكن + ألوان الهوية
 └── app/src/main/res/               # أيقونة، ثيمات، نصوص
@@ -114,8 +120,8 @@ android/
 
 1. `POST /api/analyze` — عرض العنوان والجودات المتاحة وأحجامها التقديرية.
 2. `POST /api/download` — يستهلك محاولة أو يعيد **402 needAd**.
-3. عند 402: إعلان AdMob (أو العدّاد) ← `POST /api/ad-reward` ← إعادة المحاولة
-   تلقائياً بنفس الطلب.
+3. عند 402: جلسة بساعة الخادم (`POST /api/ads/session`) ← إعلان حسب مزوّد
+   الخادم ← `POST /api/ad-reward` بالـ sessionId ← إعادة المحاولة تلقائياً.
 4. `GET /api/job/{id}` كل 1.5 ثانية — نسبة التقدم والسرعة والوقت المتبقي.
 5. عند `ready`: `GET /api/file/{id}` عبر **DownloadManager** الأصلي في أندرويد
    — حفظ في `Download/VideoDownloader/` مع إشعار نظام.

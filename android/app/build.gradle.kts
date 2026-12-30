@@ -39,14 +39,31 @@ android {
 
     signingConfigs {
         create("release") {
-            // يوقّع فقط عند وجود ملف المفتاح محلياً (لا يُرفع إلى المستودع) —
-            // في CI يبقى الإخراج غير موقّع ويعمل البناء كالمعتاد
+            // ═══════════════════════════════════════════════════════
+            // مفاتيح التوقيع لا تُخزَّن في المستودع إطلاقاً (إصلاح تسريب):
+            //   • ملف المفتاح: android/keystore/release.keystore
+            //     (متجاهَل في .gitignore — انظر keystore/README.md)
+            //   • كلمات السر: local.properties أو متغيرات البيئة
+            //     VD_STORE_PASSWORD / VD_KEY_PASSWORD / VD_KEY_ALIAS
+            // غياب أيٍّ منها = إخراج release غير موقّع والبناء ينجح
+            // كالمعتاد — لا انهيار في CI ولا سرّ في المستودع
+            // ═══════════════════════════════════════════════════════
             val ksFile = file("../keystore/release.keystore")
-            if (ksFile.exists()) {
+            val localProps = java.util.Properties().apply {
+                val f = rootProject.file("local.properties")
+                if (f.exists()) f.inputStream().use { load(it) }
+            }
+            fun vdCred(envKey: String, propKey: String): String? =
+                System.getenv(envKey)?.takeIf { it.isNotBlank() }
+                    ?: localProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+            val storePass = vdCred("VD_STORE_PASSWORD", "vd.storePassword")
+            val keyPass = vdCred("VD_KEY_PASSWORD", "vd.keyPassword")
+            if (ksFile.exists() && storePass != null && keyPass != null) {
                 storeFile = ksFile
-                storePassword = "snagload2024"
-                keyAlias = "videodownloader"
-                keyPassword = "snagload2024"
+                storePassword = storePass
+                keyAlias = vdCred("VD_KEY_ALIAS", "vd.keyAlias") ?: "videodownloader"
+                keyPassword = keyPass
             }
         }
     }
@@ -67,7 +84,8 @@ android {
             )
             manifestPlaceholders["ADMOB_APP_ID"] =
                 "ca-app-pub-4923241032495065~4696116725"
-            if (file("../keystore/release.keystore").exists()) {
+            // يوقّع فقط عند توفر المفتاح والقيم معاً — وإلا يخرج APK غير موقّع
+            if (signingConfigs.getByName("release").storeFile != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

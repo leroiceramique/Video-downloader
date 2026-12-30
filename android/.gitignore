@@ -7,3 +7,8 @@ build/
 /captures
 .externalNativeBuild
 .cxx
+
+# مفاتيح التوقيع لا تُرفع إلى المستودع أبداً — كل محتويات مجلد keystore
+# تبقى محلية (باستثناء هذا الـ README) — إصلاح تسريب مفتاح التوقيع
+keystore/*
+!keystore/README.md
