@@ -111,7 +111,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
+fun HomeScreen(vm: MainViewModel) {
     val context = LocalContext.current
     val analyzeState by vm.analyze.collectAsState()
     val job by vm.job.collectAsState()
@@ -244,19 +244,49 @@ fun HomeScreen(vm: MainViewModel, onOpenSettings: () -> Unit = {}) {
                     FormatList(audios, selectedFormat) { vm.selectFormat(it) }
                 }
 
-                GradientButton(
-                    text = "ابدأ التحميل",
-                    icon = Icons.Filled.Download,
-                    enabled = selectedFormat != null &&
-                        (job is JobPhase.None || job is JobPhase.Done || job is JobPhase.Failed),
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                // ─── زر البدء ───
+                // تيك توك: الزر الأساسي «بدون علامة مائية» عبر مسار tikwm
+                // السريع على الخادم، مع خيار التحميل العادي تحته
+                val isTikTokLink = vm.isCurrentLinkTikTok()
+                val startEnabled = selectedFormat != null &&
+                    (job is JobPhase.None || job is JobPhase.Done || job is JobPhase.Failed)
+                if (isTikTokLink) {
+                    GradientButton(
+                        text = "تحميل بدون علامة مائية",
+                        icon = Icons.Filled.Download,
+                        enabled = startEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            vm.startDownload(nowm = true)
                         }
-                        vm.startDownload()
-                    }
-                )
+                    )
+                    TextButton(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            vm.startDownload(nowm = false)
+                        },
+                        enabled = startEnabled,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("تحميل عادي (بشعار المنصة)") }
+                } else {
+                    GradientButton(
+                        text = "ابدأ التحميل",
+                        icon = Icons.Filled.Download,
+                        enabled = startEnabled,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            vm.startDownload()
+                        }
+                    )
+                }
             }
 
             // ─── بطاقة المهمة الجارية ───
