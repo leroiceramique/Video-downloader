@@ -119,6 +119,8 @@ data class DownloadRequest(
     val title: String? = null,
     val formatLabel: String? = null,
     val demo: Boolean? = null,
+    // تحميل بدون علامة مائية — تيك توك عبر مسار tikwm السريع على الخادم
+    val nowm: Boolean? = null,
     val deviceId: String
 )
 
@@ -161,7 +163,7 @@ data class JobResponse(
 // ═══════════ مكافأة الإعلان ═══════════
 // المسارات:
 //   1) AdMob حقيقي → خوادم Google تستدعي /api/admob/ssv بعد التحقق
-//      من التوقيع — العميل لا يستدعي ad-reward في هذا المسار أبداً.
+//      من التوقيع الرقمي — العميل لا يستدعي ad-reward في هذا المسار أبداً.
 //   2) S2S Postback من الشبكة الإعلانية → /api/ads/postback بتوقيع
 //      HMAC خادمي — المكافأة تُمنح مباشرة، والمطالبة اللاحقة بالجلسة
 //      تعيد النتيجة نفسها (alreadyGranted) بلا منح مزدوج.
