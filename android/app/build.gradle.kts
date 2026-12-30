@@ -121,8 +121,8 @@ dependencies {
     // فيديو مكافئ + Interstitial بديل؛ التهيئة تتم بمعرّف التطبيق
     // القادم من الخادم (GET /api/ads/config → startioAppId) ولا
     // يُفعّل SDK إلا عند أمر الخادم (provider=startio)
-    // v6.0.0 — أحدث إصدار ثابت على Maven Central (com.startapp:inapp-sdk)
-    implementation("com.startapp:inapp-sdk:6.0.0")
+    // v5.3.1 — آخر إصدار يدعم compileSdk 34 (الإصدارات 5.3.2+ تتطلب compileSdk 36)
+    implementation("com.startapp:inapp-sdk:5.3.1")
 
     // AdMob المكافئ — مكافأته تُتحقّق خادمياً عبر SSV، ولا يُهيّأ
     // إلا عند أمر الخادم (provider=admob) بعد النشر على متجر رسمي

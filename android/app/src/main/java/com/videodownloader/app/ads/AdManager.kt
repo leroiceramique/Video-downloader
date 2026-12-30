@@ -350,7 +350,7 @@ class AdmobAdsProvider(
                     loading = false
                     failCount = 0
                     // ضبط SSV فور التحميل — يُعاد ضبطها قبل العرض احتياطاً
-                    ad.serverSideVerificationOptions = buildSsvOptions()
+                    ad.setServerSideVerificationOptions(buildSsvOptions())
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
@@ -382,7 +382,7 @@ class AdmobAdsProvider(
         if (showing) return false
 
         showing = true
-        ad.serverSideVerificationOptions = buildSsvOptions()
+        ad.setServerSideVerificationOptions(buildSsvOptions())
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdDismissedFullScreenContent() {
                 showing = false
