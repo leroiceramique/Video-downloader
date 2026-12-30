@@ -285,17 +285,36 @@ class DownloaderRepository(
         return SaveHandle(dm.enqueue(request), safeName)
     }
 
-    data class SaveProgress(val status: Int, val percent: Int, val localUri: String?, val reason: Int = 0)
+    data class SaveProgress(
+        val status: Int, val percent: Int, val localUri: String?,
+        val reason: Int = 0, val bytes: Long = 0L
+    )
 
-    /** مراقبة تقدّم حفظ الملف في مجلد التنزيلات */
+    /** السبب الرقمي لتعلّق نقل الملف من الخادم — يُترجم في dmReasonText إلى رسالة عربية واضحة */
+    val SAVE_STALL_REASON = 9901
+
+    /** 90 ثانية بلا بايت واحد يتحرك = DownloadManager معلّق فعلاً (انتظار شبكة غير مقاسة، قيود المصنّع، تراجعات إعادة المحاولة) */
+    val SAVE_STALL_MS = 90_000L
+
+    /** مراقبة تقدّم حفظ الملف في مجلد التنزيلات — مع مراقب توقف ضد البقاء اللانهائي */
     fun observeSave(dmId: Long) = flow {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         var missingPolls = 0
+        // ═══ مراقب التوقف — السبب المُثبت لعالق «جاري حفظ الملف على الجهاز» ═══
+        // DownloadManager قد يبقى PENDING/PAUSED/RUNNING دون نقل أي بايت
+        // (انتظار شبكة غير مقاسة بقرار النظام، قيود المصنّع، تراجعات إعادة
+        // المحاولة الطويلة) — والمراقبة السابقة لم تكن تنتهي أبداً في هذه
+        // الحالة، فلا يُطلق الحفظ البديل اليدوي ويبقى المستخدم عالقاً للأبد.
+        // الآن: أي بايت يتحرك يعيد العدّاد، وجمود كامل 90 ثانية = فشل واضح
+        // يفتح الطريق لإعادة المحاولة ثم الحفظ البديل اليدوي.
+        var lastBytes = -1L
+        var lastChange = System.currentTimeMillis()
         while (true) {
             var status = DownloadManager.STATUS_PENDING
             var percent = 0
             var uri: String? = null
             var reason = 0
+            var bytesNow = 0L
             var found = false
             val cursor: Cursor? = dm.query(DownloadManager.Query().setFilterById(dmId))
             cursor?.use {
@@ -311,11 +330,11 @@ class DownloaderRepository(
                     val total = it.getLong(
                         it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
                     )
-                    val done = it.getLong(
+                    bytesNow = it.getLong(
                         it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
                     )
                     if (total > 0) {
-                        percent = ((done * 100) / total).toInt().coerceIn(0, 100)
+                        percent = ((bytesNow * 100) / total).toInt().coerceIn(0, 100)
                     }
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
                         uri = it.getString(
@@ -331,11 +350,35 @@ class DownloaderRepository(
                     return@flow
                 }
             }
-            emit(SaveProgress(status, percent, uri, reason))
+            if (bytesNow != lastBytes) {
+                lastBytes = bytesNow
+                lastChange = System.currentTimeMillis()
+            } else if (
+                status != DownloadManager.STATUS_SUCCESSFUL &&
+                status != DownloadManager.STATUS_FAILED &&
+                System.currentTimeMillis() - lastChange > SAVE_STALL_MS
+            ) {
+                emit(
+                    SaveProgress(
+                        DownloadManager.STATUS_FAILED, percent, null,
+                        SAVE_STALL_REASON, bytesNow
+                    )
+                )
+                return@flow
+            }
+            emit(SaveProgress(status, percent, uri, reason, bytesNow))
             if (status == DownloadManager.STATUS_SUCCESSFUL ||
                 status == DownloadManager.STATUS_FAILED
             ) return@flow
             delay(2000)
+        }
+    }
+
+    /** إزالة إدخال DownloadManager العالق أو الفاشل — لا يبقى في مركز التنزيلات يتعارض لاحقاً */
+    fun cancelSave(dmId: Long) {
+        runCatching {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.remove(dmId)
         }
     }
 
@@ -353,6 +396,8 @@ class DownloaderRepository(
             "الخادم لم يسلّم الملف — سيجرب التطبيق طريقة بديلة تلقائياً"
         DownloadManager.ERROR_CANNOT_RESUME ->
             "انقطع التحميل ولم يستكمل — أعد المحاولة"
+        SAVE_STALL_REASON ->
+            "توقف نقل الملف من الخادم — سيجرب التطبيق طريقة بديلة تلقائياً"
         DownloadManager.ERROR_TOO_MANY_REDIRECTS ->
             "خطأ في توجيه الخادم — أعد المحاولة لاحقاً"
         1010 -> /* DownloadManager.ERROR_BLOCKED غير مُصدّر في SDK */
