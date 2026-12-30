@@ -96,13 +96,13 @@ import com.videodownloader.app.ui.theme.WarnAmber
 import com.videodownloader.app.util.formatBytes
 import com.videodownloader.app.util.formatDuration
 
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
 // الشاشة الرئيسية — رابط ← تحليل ← جودات ← تحميل ← متابعة ← حفظ
 // هوية بصرية: تدرّج بنفسجي/وردي، بطاقات ناعمة، شارات فوق الصورة
 // لا توجد بوابة مالك داخل التطبيق — الإعدادات الإدارية على الخادم
 // بمصادقة Bearer عبر /api/admin/ads-config، ومزوّد الإعلانات
 // يحدده الخادم حصراً (startio/webview/admob/disabled)
-// ═══════════════════════════════════════════════════════════════
+// ═══════════════════════════════════════════════════════════
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -921,7 +921,11 @@ private fun JobCard(
             tint = MaterialTheme.colorScheme.primary,
             container = MaterialTheme.colorScheme.surface
         ) {
-            Text("جاري حفظ الملف على الجهاز…", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (phase.percent > 0) "جاري حفظ الملف على الجهاز… ${phase.percent}%"
+                else "جاري حفظ الملف على الجهاز…",
+                style = MaterialTheme.typography.titleMedium
+            )
             ProgressBar(phase.percent / 100f)
         }
 
