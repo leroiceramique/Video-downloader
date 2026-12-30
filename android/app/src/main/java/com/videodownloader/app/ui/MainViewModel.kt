@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-// ═══════════════════════════════════════════════════
+// ═══════════════════════════════════════════════
 // ViewModel الرئيسي — آلة الحالات الكاملة لدورة التحميل:
 //
 //   تحليل ← اختيار جودة ← بدء تحميل
@@ -39,7 +39,7 @@ import kotlinx.coroutines.launch
 //   • admob: Google تمنح المكافأة خادمياً عبر SSV — العميل ينتظر فقط
 //   • startio/webview: جلسة بساعة الخادم + زمن مقاس خادمياً
 //   • disabled: لا إعلانات — رسالة عدم التوفر وبلا أي منح
-// ═══════════════════════════════════════════════════
+// ═══════════════════════════════════════════════
 
 // ═══════════ حالة التحليل ═══════════
 
@@ -209,7 +209,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ═══════════ بدء التحميل ═══════════
 
-    fun startDownload() {
+    fun startDownload(nowm: Boolean = false) {
         val state = _analyze.value as? AnalyzeState.Ready ?: return
         val format = _selectedFormat.value
         if (format == null) {
@@ -224,9 +224,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             title = state.info.title,
             formatLabel = format.label,
             demo = if (state.demo) true else null,
+            // بدون علامة مائية — الخادم يستخدم مسار tikwm السريع لتيك توك
+            nowm = if (nowm) true else null,
             deviceId = prefs.deviceId
         )
         launchDownload(request)
+    }
+
+    /** هل الرابط المحلّل الحالي من تيك توك؟ — لإظهار زر التحميل بدون علامة */
+    fun isCurrentLinkTikTok(): Boolean {
+        val url = lastAnalyzedUrl ?: return false
+        return url.contains("tiktok.com", ignoreCase = true)
     }
 
     private fun busy(): Boolean = _job.value is JobPhase.Queued ||
@@ -619,24 +627,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ═══════════ الإعدادات ═══════════
-    // لا يوجد رمز مالك ولا إعدادات إدارية داخل التطبيق —
-    // المزوّد وكود الإعلان ومدته يأتيان من الخادم (لوحة /api/admin/ads-config)
+    // لا توجد واجهة إعدادات داخل التطبيق (قرار التوزيع — الإعدادات عبر الويب).
+    // يبقى فقط تبديل المظهر المستخدم في شاشة السجل، ولا يوجد أي
+    // عنوان خادم قابل للتعديل — التطبيق مثبت على BuildConfig.API_BASE_URL.
 
     fun setThemeMode(mode: Int) = prefs.setThemeMode(mode)
-
-    /** تحديث عنوان الخادم — يعيد true عند صلاحية الرابط */
-    fun updateBaseUrl(url: String): Boolean {
-        val clean = url.trim().trimEnd('/')
-        if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
-        prefs.baseUrl = clean
-        repo = null   // إعادة بناء العميل بعنوان جديد
-        // خادم جديد = إعداد إعلانات مختلف محتمل — إعادة السحب فوراً
-        refreshAdConfig()
-        refreshQuota()
-        return true
-    }
-
-    fun currentBaseUrl(): String = prefs.baseUrl
 
     /** حالة الإعلانات اليوم — من الخادم بدل العدّاد المحلي */
     fun adsWatchedToday(): Int = _quota.value?.adsWatchedToday ?: 0

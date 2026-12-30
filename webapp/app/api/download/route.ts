@@ -33,6 +33,7 @@ export async function POST(req: NextRequest) {
     title?: string;
     formatLabel?: string;
     demo?: boolean;
+    nowm?: boolean;
     deviceId?: string;
   };
   try {
@@ -114,6 +115,8 @@ export async function POST(req: NextRequest) {
     title: (body.title ?? "تحميل").slice(0, 120),
     formatLabel,
     demo: body.demo === true && CONFIG.DEMO_FALLBACK,
+    // بدون علامة مائية — تيك توك عبر tikwm (المسار السريع بلا شعار)
+    nowm: body.nowm === true,
     deviceId,
   });
 
