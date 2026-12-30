@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,8 +15,8 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.4.1"
+        versionCode = 8
+        versionName = "1.5.0"
 
         // ═══════════════════════════════════════════════════════════
         // الإعدادات المهمة:
@@ -40,7 +42,7 @@ android {
     signingConfigs {
         create("release") {
             // ═══════════════════════════════════════════════════════
-            // مفاتيح التوقيع لا تُخزَّن في المستودع إطلاقاً (إصلاح تسريب):
+            // مفاتيح التوقيع لا تُخزّن في المستودع إطلاقاً (إصلاح تسريب):
             //   • ملف المفتاح: android/keystore/release.keystore
             //     (متجاهَل في .gitignore — انظر keystore/README.md)
             //   • كلمات السر: local.properties أو متغيرات البيئة
@@ -49,7 +51,7 @@ android {
             // كالمعتاد — لا انهيار في CI ولا سرّ في المستودع
             // ═══════════════════════════════════════════════════════
             val ksFile = file("../keystore/release.keystore")
-            val localProps = java.util.Properties().apply {
+            val localProps = Properties().apply {
                 val f = rootProject.file("local.properties")
                 if (f.exists()) f.inputStream().use { load(it) }
             }
