@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "طلبات كثيرة" }, { status: 429 });
   }
 
-  let body: { deviceId?: string };
+  let body: { deviceId?: string; sdkReady?: boolean };
   try {
     body = await req.json();
   } catch {
@@ -46,6 +46,9 @@ export async function POST(req: NextRequest) {
   if (!deviceId || deviceId.length > 64 || !/^[\w-]+$/.test(deviceId)) {
     return NextResponse.json({ ok: false, error: "معرّف جهاز غير صالح" }, { status: 400 });
   }
+  // sdkReady=false = العميل (startio) أبلغ عجز SDK بعد نافذة التحضير —
+  // الخادم يمنح بديل الويب فقط إن كان كود إعلان ويب مُعداً لديه
+  const sdkReady = body.sdkReady !== false;
 
   // حد معدل لكل (IP + جهاز) — يمنع فتح جلسات بتزوير الترويسة
   if (!rateLimitPair(ip, deviceId, CONFIG.RATE_LIMIT_ADS_PER_MIN)) {
@@ -66,7 +69,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: nd.reason }, { status: 429 });
   }
 
-  const result = createAdSession(deviceId);
+  const result = createAdSession(deviceId, sdkReady);
   if (!result.ok) {
     // لا إعلان مُعد → 404 · فاصل/سقف → 429
     const isUnavailable = result.reason?.startsWith("لا يوجد إعلان");

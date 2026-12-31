@@ -356,7 +356,7 @@ export function setAdConfig(
 // موحّدة لكل المزوّدين (webview + startio): تُنشأ قبل العرض،
 // والمكافأة لا تُقبل إلا بعد اكتمال المدة على ساعة الخادم حصراً.
 
-export function createAdSession(deviceId: string): {
+export function createAdSession(deviceId: string, sdkReady = true): {
   ok: boolean;
   sessionId?: string;
   durationSec?: number;
@@ -368,6 +368,14 @@ export function createAdSession(deviceId: string): {
   if (!cfg.available) {
     return { ok: false, reason: "لا يوجد إعلان متاح حالياً، حاول بعد قليل" };
   }
+  // بديل الويب: العميل (provider=startio) أبلغ أن SDK بلا إعلان جاهز بعد
+  // نافذة التحضير — يمنح جلسة ويب فقط إن كان كود إعلان ويب مُعداً لديه،
+  // وإلا فلا جلسة أصلاً (لا جلسات يتيمة ولا منح بدون إعلان).
+  const webFallback = cfg.provider === "startio" && !sdkReady;
+  if (webFallback && !cfg.code) {
+    return { ok: false, reason: "لا يوجد إعلان متاح حالياً، حاول بعد قليل" };
+  }
+  const effectiveProvider: AdProviderKind = webFallback ? "webview" : cfg.provider;
   const d = getDevice(deviceId);
   const now = Date.now();
   if (now - d.lastAdAt < CONFIG.AD_MIN_INTERVAL_SEC * 1000) {
@@ -391,9 +399,9 @@ export function createAdSession(deviceId: string): {
     ok: true,
     sessionId,
     durationSec: cfg.durationSec,
-    provider: cfg.provider,
+    provider: effectiveProvider,
     // بيانات الإعلان تُسلّم مع الجلسة (وليس مخزنة محلياً في العميل):
-    code: cfg.provider === "webview" ? cfg.code : undefined,
+    code: effectiveProvider === "webview" ? cfg.code : undefined,
   };
 }
 
