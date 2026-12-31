@@ -206,7 +206,12 @@ data class AdConfigResponse(
 
 /** طلب بدء جلسة مشاهدة — الخادم يسجّل لحظة البدء بساعته */
 @Serializable
-data class AdSessionRequest(val deviceId: String)
+data class AdSessionRequest(
+    val deviceId: String,
+    // هل يستطيع العميل عرض إعلان SDK جاهز؟ false = طلب بديل الويب صراحةً —
+    // الخادم يمنح جلسة ويب فقط إن كان كود إعلان ويب مُعداً لديه، وإلا فلا جلسة
+    val sdkReady: Boolean = true
+)
 
 /** استجابة POST /api/ads/session — المكافأة لن تُمنح بدونها */
 @Serializable

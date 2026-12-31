@@ -109,6 +109,28 @@ class AdManager(
         }
     }
 
+    /** آخر سبب فشل تحميل من مزوّد الإعلانات — يظهر للمستخدم كتلميح تشخيصي */
+    val lastLoadError: String?
+        get() = when (activeProvider) {
+            "startio" -> startio?.lastError
+            "admob" -> admob?.lastError
+            else -> null
+        }
+
+    /**
+     * محاولة تحميل فورية بمبادرة المستخدم (زر «مشاهدة إعلان») — تتجاوز
+     * بوابة التراجع الخلفية مرة واحدة، وتردّ بالنتيجة عند اكتمال التحميل
+     * (نجاح = إعلان جاهز للعرض، فشل = السبب مُسجّل في lastLoadError).
+     * الإجابة من الخيط الرئيسي عبر استدعاءات مزوّدي الإعلانات.
+     */
+    fun forcePreload(onDone: (Boolean) -> Unit) {
+        when (activeProvider) {
+            "startio" -> startio?.forcePreload(onDone) ?: onDone(false)
+            "admob" -> admob?.forcePreload(onDone) ?: onDone(false)
+            else -> onDone(false)
+        }
+    }
+
     /**
      * عرض الإعلان حسب المزوّد النشط. يعيد false إن لم يوجد إعلان جاهز
      * أو كان مزوّد العرض نافذة ويب — عندها تعرض الواجهة البديل من
@@ -143,6 +165,20 @@ class StartioAdsProvider(private val appContext: Context) {
     private var failCount = 0
     private var lastFailAt = 0L
 
+    /** آخر سبب فشل تحميل — نص الشبكة الخام إن وُجد وإلا no-fill */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** استدعاء معلّق لـ forcePreload — يُطلق مرة واحدة عند اكتمال التحميل */
+    private var pendingCb: ((Boolean) -> Unit)? = null
+
+    private fun firePending(ok: Boolean) {
+        val cb = pendingCb
+        pendingCb = null
+        cb?.invoke(ok)
+    }
+
     /** تهيئة SDK مرة واحدة بمعرّف التطبيق القادم من الخادم */
     fun ensureInit(appId: String?) {
         if (initialized) return
@@ -158,6 +194,7 @@ class StartioAdsProvider(private val appContext: Context) {
     fun release() {
         ad = null
         loading = false
+        firePending(false)
     }
 
     /**
@@ -186,12 +223,16 @@ class StartioAdsProvider(private val appContext: Context) {
                 override fun onReceiveAd(a: Ad) {
                     loading = false
                     failCount = 0
+                    lastError = null
                     ad = candidate
+                    firePending(true)
                 }
 
                 override fun onFailedToReceiveAd(a: Ad?) {
-                    // بديل: Interstitial — المكافأة بعده تبقى معلقة
-                    // بجلسة الخادم وزمنها المقاس بساعة الخادم
+                    // تسجيل سبب الشبكة الخام للتشخيص ثم بديل: Interstitial —
+                    // المكافأة بعده تبقى معلقة بجلسة الخادم وزمنها
+                    lastError = a?.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "no-fill (فيديو مكافئ)"
                     isRewarded = false
                     loadInterstitial()
                 }
@@ -206,17 +247,39 @@ class StartioAdsProvider(private val appContext: Context) {
                 override fun onReceiveAd(a: Ad) {
                     loading = false
                     failCount = 0
+                    lastError = null
                     ad = candidate
+                    firePending(true)
                 }
 
                 override fun onFailedToReceiveAd(a: Ad?) {
                     loading = false
                     failCount += 1
                     lastFailAt = System.currentTimeMillis()
+                    lastError = a?.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "no-fill (Interstitial)"
                     scheduleRetry()
+                    firePending(false)
                 }
             }
         )
+    }
+
+    /**
+     * تحميل فوري بمبادرة المستخدم — يتجاوز بوابة التراجع مرة واحدة لأنه
+     * طلب صريح داخل نافذة الانتظار، لا عاصفة طلبات خلفية. إن كان تحميل
+     * جارٍ بالفعل يُعلّق الاستدعاء ويردّ عند اكتماله.
+     */
+    fun forcePreload(onDone: (Boolean) -> Unit) {
+        if (ad != null) {
+            onDone(true)
+            return
+        }
+        pendingCb = onDone
+        if (loading) return
+        loading = true
+        isRewarded = true
+        loadRewarded()
     }
 
     /** إعادة محاولة هادئة بعد آخر خطوة backoff — بلا استيقاظ الشبكة عبطاً */
@@ -313,10 +376,25 @@ class AdmobAdsProvider(
     private var failCount = 0
     private var lastFailAt = 0L
 
+    /** آخر سبب فشل تحميل — رسالة الشبكة الخام للتشخيص */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** استدعاء معلّق لـ forcePreload — يُطلق مرة واحدة عند اكتمال التحميل */
+    private var pendingCb: ((Boolean) -> Unit)? = null
+
+    private fun firePending(ok: Boolean) {
+        val cb = pendingCb
+        pendingCb = null
+        cb?.invoke(ok)
+    }
+
     fun release() {
         rewarded = null
         loading = false
         showing = false
+        firePending(false)
     }
 
     fun preload() {
@@ -340,6 +418,35 @@ class AdmobAdsProvider(
             return
         }
         loading = true
+        startLoad()
+    }
+
+    /**
+     * تحميل فوري بمبادرة المستخدم — يتجاوز بوابة التراجع مرة واحدة.
+     * إن كانت تهيئة MobileAds جارية يُعلّق الاستدعاء ويردّ بعد اكتمالها.
+     */
+    fun forcePreload(onDone: (Boolean) -> Unit) {
+        if (rewarded != null) {
+            onDone(true)
+            return
+        }
+        pendingCb = onDone
+        if (loading || showing) return
+        if (!mobileAdsReady) {
+            loading = true
+            MobileAds.initialize(appContext) {
+                mobileAdsReady = true
+                loading = false
+                startLoad()
+            }
+            return
+        }
+        loading = true
+        startLoad()
+    }
+
+    /** طلب تحميل المكافأة نفسه — يفترض loading=true وقد ضُبط بوابة التراجع */
+    private fun startLoad() {
         RewardedAd.load(
             appContext,
             BuildConfig.ADMOB_REWARDED_ID,
@@ -349,8 +456,10 @@ class AdmobAdsProvider(
                     rewarded = ad
                     loading = false
                     failCount = 0
+                    lastError = null
                     // ضبط SSV فور التحميل — يُعاد ضبطها قبل العرض احتياطاً
                     ad.setServerSideVerificationOptions(buildSsvOptions())
+                    firePending(true)
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
@@ -358,6 +467,8 @@ class AdmobAdsProvider(
                     loading = false
                     failCount += 1
                     lastFailAt = System.currentTimeMillis()
+                    lastError = error.message?.takeIf { it.isNotBlank() } ?: "no-fill"
+                    firePending(false)
                 }
             }
         )
