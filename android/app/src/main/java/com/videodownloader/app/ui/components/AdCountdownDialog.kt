@@ -6,11 +6,14 @@ import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,13 +23,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
-// ═══════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════
 // نافذة «مشاهدة إعلان» — البديل الويب من الخادم فقط
 //
 // إشعار الإصلاح #4: العدّاد المحايد الفارغ أُلغي نهائياً —
@@ -37,7 +41,7 @@ import kotlinx.coroutines.delay
 //     يأتيان من الخادم (جلسة POST /api/ads/session) والمنح لا يحدث
 //     إلا بعد اجتياز التحقق الزمني بساعة الخادم.
 // مكافأة AdMob الحقيقية لا تمر هنا إطلاقاً — تُمنح خادمياً عبر SSV.
-// ═══════════════════════════════════════════════════════
+// ═════════════════════════════════════════════════════
 
 /** تغليف كود الشبكة في صفحة HTML جاهزة للـ WebView (null إن كان رابطاً مباشراً) */
 private fun adDocument(code: String): String? {
@@ -63,10 +67,47 @@ fun AdCountdownDialog(
     /** مدة العدّاد — من جلسة الخادم (ساعة الخادم هي المرجع) */
     durationSec: Int,
     busy: Boolean,
+    /** true = جاري تحميل إعلان SDK بحضور المستخدم قبل عرضه أو إعلان عدم التوفر */
+    preparing: Boolean = false,
+    /** سبب عدم التوفر القادم من طبقة الإعلانات — للتشخيص داخل الرسالة */
+    errorMsg: String? = null,
     onComplete: () -> Unit,
     onDismiss: () -> Unit,
     onRetry: () -> Unit
 ) {
+    if (preparing) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                Text(
+                    text = "جاري تحضير الإعلان…",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                    Text(
+                        text = "نتصل بشبكة الإعلانات ونجهّز إعلاناً لك — لحظات…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("لاحقاً") }
+            }
+        )
+        return
+    }
+
     if (noAdAvailable) {
         AlertDialog(
             onDismissRequest = { if (!busy) onDismiss() },
@@ -78,7 +119,8 @@ fun AdCountdownDialog(
             },
             text = {
                 Text(
-                    text = "لا يوجد إعلان متاح حالياً، حاول بعد قليل — " +
+                    text = errorMsg?.takeIf { it.isNotBlank() }
+                        ?: "لا يوجد إعلان متاح حالياً، حاول بعد قليل — " +
                         "أو تحقق من الاتصال بالخادم ثم حدّث.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
